@@ -1,5 +1,5 @@
 package Mail::DMARC::Report::Aggregate::Record::Row::Policy_Evaluated;
-our $VERSION = '2.20261212';
+our $VERSION = '2.20261213';
 use strict;
 use warnings;
 use feature 'signatures';
@@ -57,7 +57,7 @@ Mail::DMARC::Report::Aggregate::Record::Row::Policy_Evaluated - row/policy_evalu
 
 =head1 VERSION
 
-version 2.20261212
+version 2.20261213
 
 =head1 AUTHORS
 

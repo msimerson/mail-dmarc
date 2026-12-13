@@ -28,6 +28,7 @@ GetOptions(%command_line_options);
 use Mail::DMARC::Report;
 my $report = Mail::DMARC::Report->new;
 my $gip;
+our @geoip_dirs = map {"$_/share/GeoIP"} qw( /usr/local /opt/local /usr );
 pod2usage if $help;
 
 $limit = 100 if !defined $limit;
@@ -182,39 +183,31 @@ sub get_geoip_details {
     $gip ||= get_geoip_db();
     return if !$gip;
 
-    my $city   = $gip->city(ip => $ip) or return '';
-    my $result = '';
-    if ($city->continent->code) {
-        $result .= $city->continent->code;
-    }
-    if ($city->country->iso_code) {
-        $result .= ', ' . $city->country->iso_code;
-    }
-    if ($city->most_specific_subdivision->name) {
-        $result .= ', ' . $city->most_specific_subdivision->name;
-    }
-    if ($city->city->name) {
-        $result .= ', ' . $city->city->name;
-    }
-    return $result;
+    my $location     = $gip->get($ip) or return '';
+    my $subdivisions = $location->{subdivisions} // [];
+
+    return join ', ', grep {$_} (
+        $location->{continent}{code},
+        $location->{country}{iso_code},
+        @$subdivisions ? $subdivisions->[-1]{names}{en} : (),
+        $location->{city}{names}{en},
+    );
 }
 
 sub get_geoip_db {
 
     return $gip if $gip;
-    eval "require GeoIP2::Database::Reader";    ## no critic (Eval)
+    eval "require IP::Geolocation::MMDB";    ## no critic (Eval)
     if ($@) {
-        warn "unable to load GeoIP2\n";
+        warn "unable to load IP::Geolocation::MMDB\n";
         return;
     }
 
-    foreach my $local ('/usr/local', '/opt/local', '/usr') {
-        my $db_dir = "$local/share/GeoIP";
-
+    foreach my $db_dir (@geoip_dirs) {
         foreach my $db (qw/ GeoLite2-City GeoLite2-Country /) {
             if (-f "$db_dir/$db.mmdb") {
                 print "using db $db" if $verbose;
-                $gip = GeoIP2::Database::Reader->new(file => "$db_dir/$db.mmdb");
+                $gip = IP::Geolocation::MMDB->new(file => "$db_dir/$db.mmdb");
             }
             last if $gip;
         }
@@ -269,7 +262,7 @@ For example, C<--author=!google.com> will exclude reports authored by google.com
 
   dmarc_view_reports [ --geoip --dns --help --verbose ]
 
-    geoip        - do GeoIP lookups (requires the free Maxmind GeoCityLitev6 database).
+    geoip        - do GeoIP lookups (requires IP::Geolocation::MMDB and a GeoLite2 City or Country database).
     dns          - do reverse DNS lookups and display hostnames
     help         - print this syntax guide
     verbose      - print additional debug info
@@ -306,26 +299,7 @@ To display GeoIP lookup data for the source ip:
 
   dmarc_view_reports --geoip
 
-By default; city, country_code & continent_code are shown. You can optionally pass a comma delimited string to --geoip= with any of the following fields:
-
-country_code
-country_code3
-country_name
-region
-region_name
-city
-postal_code
-latitude
-longitude
-time_zone
-area_code
-continent_code
-metro_code
-
-  dmarc_view_reports --geoip=country_name,continent_code
-  dmarc_view_reports --geoip=continent_code,country_name # keep order
-  dmarc_view_reports --geoip=city,city,city              # repeat
-
+The continent code, country code, most specific subdivision, and city are shown, when the database has them. F<GeoLite2-City.mmdb> is preferred over F<GeoLite2-Country.mmdb>, and both are looked for in F</usr/local/share/GeoIP>, F</opt/local/share/GeoIP>, and F</usr/share/GeoIP>.
 
 =head1 SAMPLE OUTPUT
 

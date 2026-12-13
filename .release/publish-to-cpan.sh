@@ -23,6 +23,7 @@ do
 done
 
 perl Build.PL
+./Build disttest
 ./Build dist
 ./Build distclean
 

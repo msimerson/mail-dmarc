@@ -32,8 +32,8 @@ my %META = (
     },
     "runtime" => {
       "recommends" => {
-        "GeoIP2" => 0,
         "IO::Socket::SSL" => "1.56",
+        "IP::Geolocation::MMDB" => 0,
         "JSON" => 0,
         "Mail::DKIM" => 0,
         "Net::IMAP::Simple" => 0,

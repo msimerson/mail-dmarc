@@ -1,5 +1,14 @@
 ### Unreleased
 
+### 2.20261213
+
+- fix(dist): include t/fixtures in the CPAN release #326
+- fix(view_reports): --geoip works with a GeoLite2-Country database
+- fix(view_reports): --geoip skips IPs the database does not list
+- doc(view_reports): drop --geoip field selection, not supported
+- chore(deps): replace deprecated GeoIP2 w/IP::Geolocation::MMDB #325
+- test: run the test suite from the built distribution
+
 ### 2.20261212
 
 - feat(sender): POST reports to http and https rua URIs

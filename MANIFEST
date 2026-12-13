@@ -99,10 +99,14 @@ t/23.Report.Send.HTTP.t
 t/25.Report.Receive.t
 t/26.Report.Sender.t
 t/27.Report.Sender.Smarthost.t
+t/28.View.Reports.t
 t/30.Validate.t
 t/backends/mail-dmarc.sql.mysql.ini
 t/backends/mail-dmarc.sql.Pg.ini
 t/backends/mail-dmarc.sql.SQLite.ini
+t/fixtures/test_dmarc.xml
+t/fixtures/test_dmarc.xml.gz
+t/fixtures/test_dmarc.xml.zip
 t/mail-dmarc.ini
 t/whitelist
 TODO.md
