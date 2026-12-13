@@ -386,8 +386,9 @@ sub do_node_policy_published( $self, $node ) {
 
     my %tag_for = ( testing => 't' );
     foreach my $n (qw/ domain adkim aspf p sp np t testing psd fo discovery_method /) {
-        my $val = $node->findnodes("./$n")->string_value or next;
+        my $val = $node->findnodes("./$n")->string_value;
         $val =~ s/\s*//g;           # remove whitespace
+        next if !length $val;       # fo=0 is a value, not an absent tag
         my $tag = $tag_for{$n} // $n;
         try { $pol->$tag($val) } catch ($e) { };    # ignore unknown/invalid tag values
     }

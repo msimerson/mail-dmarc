@@ -29,6 +29,10 @@ sub and_arg( $self, $column, $operator = undef ) {
     return " AND $column $operator ?";
 }
 
+sub and_ip_arg( $self, $column ) {
+    return $self->and_arg($column);
+}
+
 sub report_record_id {
     return 'SELECT "id" FROM "report_record" WHERE "report_id"=?';
 }

@@ -7,6 +7,8 @@
 - fix(receive): envelope_to from RFC filename, else reporter email
 - fix(receive): store each attachment of an email as its own report
 - fix(receive): read attachment names from Content-Disposition
+- fix(receive): store fo=0 from policy_published, it was dropped
+- fix(sqlite): store source_ip as a BLOB; SQLite 3.53+ turned some IPs stored as TEXT into integers. Existing TEXT values are converted on first connect
 - fix(sender): refuse http rua on private addresses, no redirects
 - fix(sender): bound HTTP response bodies
 - fix(sender): http rua ignores proxy environment variables
