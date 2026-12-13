@@ -37,6 +37,7 @@ test_from_file_xml();
 test_from_file_gzip();
 test_from_file_zip();
 test_from_file_rfc9990_namespace();
+test_from_file_fo_zero();
 test_from_file_errors();
 test_from_mbox();
 test_dmarc_receive_mbox();
@@ -374,6 +375,21 @@ sub test_from_file_rfc9990_namespace {
     is( $rep->{from_domain},            'example.com', 'its policy is read' );
     is( $rep->{rows}[0]{source_ip},     '1.2.3.4',     'its records are read' );
     is( $rep->{rows}[0]{disposition},   'none',        'its disposition is read' );
+}
+
+sub test_from_file_fo_zero {
+    my $recv = fresh_receiver();
+    ( my $xml = $fixture{xml} ) =~ s{<pct>100</pct>}{<pct>100</pct>\n    <fo>0</fo>};
+
+    my $tmp = File::Temp->new( SUFFIX => '.xml' );
+    print {$tmp} $xml;
+    close $tmp;
+
+    is( $recv->from_file("$tmp"), 'aggregate', 'report with fo=0' );
+    is( $recv->report->aggregate->policy_published->fo, '0', 'fo=0 is kept' );
+    my $backend = $recv->report->store->backend;
+    my $pp = $backend->get_report_policy_published( stored_reports($recv)->[0]{rid} );
+    is( $pp->{fo}, '0', 'fo=0 is stored' );
 }
 
 sub test_from_file_errors {

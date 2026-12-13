@@ -117,6 +117,7 @@ while ( my $file = readdir( $dir ) ) {
     test_populate_agg_records();
 
     test_aggregates();
+    test_sqlite_ip_blob();
     test_policy_published_rfc9990();
     test_warn_if_schema_outdated($provider);
 
@@ -221,6 +222,85 @@ sub test_aggregates {
     test_arc_override();
     test_origin_filter();
     test_reason_accounting();
+}
+
+sub test_sqlite_ip_blob {
+    return if $sql->grammar->language ne 'sqlite';
+
+    my $org   = 'Perl Compat';
+    my $begin = 1600000000 - ( 1600000000 % 86400 );
+    my $report = Mail::DMARC::Report->new();
+    $report->aggregate->metadata->org_name($org);
+    $report->aggregate->metadata->email('compat@example.com');
+    $report->aggregate->metadata->begin($begin);
+    $report->aggregate->metadata->end( $begin + 86399 );
+    my $pol = Mail::DMARC::Policy->new('v=DMARC1; p=reject');
+    $pol->apply_defaults;
+    $pol->domain('compat.example');
+    $report->aggregate->policy_published($pol);
+    my $rid = $sql->get_report_id( $report->aggregate );
+
+    # 49.0.200.250 packs to "1\0\xc8\xfa", which SQLite 3.53+ stores as the
+    # integer 1 when it arrives as TEXT
+    foreach ( [ '66.200.51.250', 3 ], [ '2001:db8::c8fa', 2 ], [ '49.0.200.250', 1 ] ) {
+        my $rec = Mail::DMARC::Report::Aggregate::Record->new;
+        $rec->identifiers( header_from => 'compat.example' );
+        $rec->row(
+            source_ip        => $_->[0],
+            count            => $_->[1],
+            policy_evaluated => { disposition => 'none', dkim => 'pass', spf => 'pass' },
+        );
+        $sql->insert_rr( $rid, $rec );
+    }
+
+    my $stored = $sql->query(
+        'SELECT typeof(source_ip) AS type, hex(source_ip) AS hex FROM report_record WHERE report_id=? ORDER BY id',
+        [$rid] );
+    is_deeply(
+        $stored,
+        [   { type => 'blob', hex => '42C833FA' },
+            { type => 'blob', hex => '20010DB800000000000000000000C8FA' },
+            { type => 'blob', hex => '3100C8FA' },
+        ],
+        'source_ip stored as BLOB'
+    );
+
+    # as earlier releases wrote it
+    my $did = $sql->get_domain_id('compat.example');
+    $sql->query(
+        'INSERT INTO report_record (report_id, source_ip, count, header_from_did, disposition, dkim, spf) VALUES (?,?,?,?,?,?,?)',
+        [ $rid, $sql->any_inet_pton('66.200.51.250'), 4, $did, 'none', 'pass', 'pass' ] );
+    is( $sql->query( 'SELECT typeof(source_ip) AS type FROM report_record WHERE report_id=? AND count=4', [$rid] )->[0]{type},
+        'text', 'legacy row stored as TEXT' );
+
+    is_deeply(
+        [ map { $_->{source_ip} } @{ $sql->get_rr( rid => $rid )->{data} } ],
+        [ '66.200.51.250', '2001:db8::c8fa', '49.0.200.250', '66.200.51.250' ],
+        'get_rr, BLOB and TEXT rows'
+    );
+
+    my %window = ( author => $org, since => $begin - 1, until => $begin + 1 );
+    my $detail = $sql->get_source_detail( %window, source_ip => '66.200.51.250' );
+    my $messages = 0;
+    $messages += $_->{messages} for @{ $detail->{records} };
+    cmp_ok( $messages, '==', 7, 'get_source_detail, matches BLOB and TEXT rows' );
+
+    my @mine = grep { $_->{source_ip} eq '66.200.51.250' }
+        @{ $sql->get_sources(%window)->{data} };
+    cmp_ok( scalar @mine, '==', 1, 'get_sources, one IP groups together, however stored' );
+    cmp_ok( $mine[0]{messages}, '==', 7, 'get_sources, its messages summed' );
+
+    stderr_like { $sql->upgrade_sqlite_source_ip('ip-upgrade-test') }
+        qr/converted 1 source_ip values from TEXT to BLOB/,
+        'upgrade_sqlite_source_ip, converts TEXT rows';
+    is_deeply( $sql->query( 'SELECT typeof(source_ip) AS type, hex(source_ip) AS hex FROM report_record WHERE report_id=? AND count=4', [$rid] )->[0],
+        { type => 'blob', hex => '42C833FA' }, 'upgrade_sqlite_source_ip, same bytes as a BLOB' );
+    stderr_is { is( $sql->upgrade_sqlite_source_ip('ip-upgrade-test'), undef, 'upgrade_sqlite_source_ip, once per database' ) } '',
+        'upgrade_sqlite_source_ip, silent the second time';
+    stderr_is { is( $sql->upgrade_sqlite_source_ip('ip-upgrade-test-2'), 0, 'upgrade_sqlite_source_ip, nothing left to convert' ) } '',
+        'upgrade_sqlite_source_ip, silent with nothing to convert';
+
+    $sql->delete_report($rid);
 }
 
 # Reasons ride on passing records too, and one record may carry several. Both

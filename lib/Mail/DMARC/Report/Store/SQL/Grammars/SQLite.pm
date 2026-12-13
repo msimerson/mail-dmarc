@@ -27,6 +27,27 @@ sub and_arg( $self, $column, $operator = undef ) {
     return " AND $column $operator ?";
 }
 
+# DBD::SQLite binds a packed IP as TEXT. In the varbinary column (NUMERIC
+# affinity) newer SQLite (3.53+) turns TEXT like "1\0..." into the integer 1,
+# so IPs are written as BLOBs, which affinity leaves alone. Comparing
+# CAST(... AS BLOB) matches both those and the TEXT rows older versions wrote.
+sub ip_column( $self, $column ) {
+    return "CAST($column AS BLOB)";
+}
+
+sub and_ip_arg( $self, $column ) {
+    return ' AND ' . $self->ip_column($column) . ' = ' . $self->ip_column('?');
+}
+
+sub select_text_source_ip {
+    return "SELECT 1 FROM report_record WHERE typeof(source_ip)='text' LIMIT 1";
+}
+
+sub upgrade_text_source_ip {
+    return
+        "UPDATE report_record SET source_ip=CAST(source_ip AS BLOB) WHERE typeof(source_ip)='text'";
+}
+
 sub report_record_id {
     return 'SELECT id FROM report_record WHERE report_id=?';
 }
@@ -104,9 +125,10 @@ sub select_report_reason {
     return 'SELECT type,comment FROM report_record_reason WHERE report_record_id=?';
 }
 
-sub select_report_record {
-    return
-        'SELECT id FROM report_record WHERE report_id=? AND source_ip=? AND count=?';
+sub select_report_record($self) {
+    return 'SELECT id FROM report_record WHERE report_id=?'
+        . $self->and_ip_arg('source_ip')
+        . ' AND count=?';
 }
 
 sub select_todo_query {
@@ -241,7 +263,7 @@ sub insert_rr {
 INSERT INTO report_record
    (report_id, source_ip, count, header_from_did, envelope_to_did, envelope_from_did,
     disposition, dkim, spf)
-   VALUES (??)
+   VALUES (?, CAST(? AS BLOB), ?, ?, ?, ?, ?, ?, ?)
 EO_ROW_INSERT
         ;
 }
@@ -324,15 +346,16 @@ EO_TIMESERIES
 sub select_sources_query( $self, $where ) {
     my $buckets = $self->outcome_buckets;
     my $from    = $self->agg_from_clause;
+    my $ip      = $self->ip_column('rr.source_ip');
     return <<"EO_SOURCES"
-SELECT rr.source_ip AS source_ip,
+SELECT $ip AS source_ip,
     SUM(COALESCE(rr.count,1)) AS messages,
 $buckets,
     COUNT(DISTINCT r.author_id) AS reporters,
     MIN(r.begin) AS first_seen,
     MAX(r.end)   AS last_seen
 $from WHERE 1=1$where
-GROUP BY rr.source_ip
+GROUP BY $ip
 ORDER BY messages DESC
 EO_SOURCES
         ;
@@ -342,14 +365,15 @@ EO_SOURCES
 # join twice and double every SUM in that row.
 sub select_source_reasons_query( $self, $where ) {
     my $from = $self->agg_from_clause;
+    my $ip   = $self->ip_column('rr.source_ip');
     return <<"EO_REASONS"
-SELECT rr.source_ip AS source_ip,
+SELECT $ip AS source_ip,
     rrr.type AS type,
     rrr.comment AS comment,
     SUM(COALESCE(rr.count,1)) AS messages
 $from JOIN report_record_reason rrr ON rrr.report_record_id=rr.id
 WHERE 1=1$where
-GROUP BY rr.source_ip, rrr.type, rrr.comment
+GROUP BY $ip, rrr.type, rrr.comment
 EO_REASONS
         ;
 }

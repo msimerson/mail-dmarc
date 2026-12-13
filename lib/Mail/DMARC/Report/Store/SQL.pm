@@ -716,6 +716,7 @@ sub db_connect($self) {
     }
     else {
         $self->warn_if_schema_outdated($dsn);
+        $self->upgrade_sqlite_source_ip($dsn);
     }
 
     return $self->{dbix};
@@ -763,6 +764,29 @@ sub warn_if_schema_outdated( $self, $dsn ) {
             . "\t$engine_client{$language} " . ( $db // '<database>' ) . " < $path\n";
     }
     return scalar @outdated;
+}
+
+my %source_ip_upgraded;
+
+# Earlier releases stored packed IPs as TEXT, which SQLite 3.53+ can turn into
+# integers on a later write; BLOBs are safe. Probing first keeps a store that
+# needs nothing from taking a write lock, or failing when it's read-only.
+sub upgrade_sqlite_source_ip( $self, $dsn ) {
+    return if $self->grammar->language ne 'sqlite';
+    return if $source_ip_upgraded{$dsn}++;
+
+    my $dbix = $self->{dbix};
+    my $converted = 0;
+    try {
+        if ( $dbix->query( $self->grammar->select_text_source_ip )->hashes->@* ) {
+            $converted = $dbix->query( $self->grammar->upgrade_text_source_ip )->rows;
+            warn "Mail::DMARC: converted $converted source_ip values from TEXT to BLOB\n";
+        }
+    }
+    catch ($e) {
+        warn "Mail::DMARC: could not convert source_ip values to BLOB: $e";
+    };
+    return $converted;
 }
 
 sub db_check_err( $self, $err ) {
@@ -903,7 +927,7 @@ sub _agg_where( $self, $args ) {
     }
 
     if ( defined $args->{source_ip} ) {
-        $where .= $self->grammar->and_arg('rr.source_ip');
+        $where .= $self->grammar->and_ip_arg('rr.source_ip');
         push @params,
             $self->grammar->language eq 'postgresql'
             ? $args->{source_ip}
