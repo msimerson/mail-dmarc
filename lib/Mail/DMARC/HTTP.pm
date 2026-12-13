@@ -1,5 +1,5 @@
 package Mail::DMARC::HTTP;
-our $VERSION = '2.20261212';
+our $VERSION = '2.20261213';
 use strict;
 use warnings;
 use feature 'signatures';
@@ -378,7 +378,7 @@ Mail::DMARC::HTTP - view stored reports via HTTP
 
 =head1 VERSION
 
-version 2.20261212
+version 2.20261213
 
 =head1 SYNOPSIS
 

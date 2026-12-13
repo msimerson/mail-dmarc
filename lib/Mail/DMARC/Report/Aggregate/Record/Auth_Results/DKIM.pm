@@ -1,5 +1,5 @@
 package Mail::DMARC::Report::Aggregate::Record::Auth_Results::DKIM;
-our $VERSION = '2.20261212';
+our $VERSION = '2.20261213';
 use strict;
 use warnings;
 use feature 'signatures';
@@ -85,7 +85,7 @@ Mail::DMARC::Report::Aggregate::Record::Auth_Results::DKIM - auth_results/dkim s
 
 =head1 VERSION
 
-version 2.20261212
+version 2.20261213
 
 =head1 AUTHORS
 

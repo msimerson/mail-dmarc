@@ -3,7 +3,7 @@ use strict;
 use warnings;
 use feature 'signatures';
 
-our $VERSION = '2.20261212';
+our $VERSION = '2.20261213';
 
 use Carp;
 use HTTP::Tiny;
@@ -136,7 +136,7 @@ Mail::DMARC::Report::Send::HTTP - utility methods to send reports by HTTP
 
 =head1 VERSION
 
-version 2.20261212
+version 2.20261213
 
 =head1 SYNOPSIS
 
