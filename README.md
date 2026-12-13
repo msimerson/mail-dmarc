@@ -10,7 +10,7 @@ Mail::DMARC - Perl implementation of DMARC
 
 # VERSION
 
-version 2.20261212
+version 2.20261213
 
 # SYNOPSIS
 
