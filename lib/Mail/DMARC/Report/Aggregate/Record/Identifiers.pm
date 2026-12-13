@@ -1,5 +1,5 @@
 package Mail::DMARC::Report::Aggregate::Record::Identifiers;
-our $VERSION = '2.20261110';
+our $VERSION = '2.20261212';
 use strict;
 use warnings;
 use feature 'signatures';
@@ -44,7 +44,7 @@ Mail::DMARC::Report::Aggregate::Record::Identifiers - identifiers section of a D
 
 =head1 VERSION
 
-version 2.20261110
+version 2.20261212
 
 =head1 AUTHORS
 
