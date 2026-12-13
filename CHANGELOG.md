@@ -1,5 +1,7 @@
 ### Unreleased
 
+### 2.20261213
+
 - fix(dist): include t/fixtures in the CPAN release #326
 - fix(view_reports): --geoip works with a GeoLite2-Country database
 - fix(view_reports): --geoip skips IPs the database does not list
