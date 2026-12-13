@@ -1,11 +1,11 @@
-.DS_Store
-.claude
-.coveralls.yml
-.git
-.test
-.release
-.tar.gz
-.travis.yml
+^\.DS_Store
+^\.claude
+^\.coveralls\.yml
+^\.git
+^\.test
+^\.release
+\.tar\.gz$
+^\.travis\.yml
 ^_build
 ^blib
 ^Makefile$
@@ -16,3 +16,4 @@
 dmarc_reports.sqlite
 t/reports-test.sqlite
 ^pm_to_blib$
+^xt/release-
