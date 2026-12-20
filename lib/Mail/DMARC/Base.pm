@@ -74,7 +74,10 @@ sub get_config( $self, $file = undef ) {
         croak "unable to find requested config file $file\n";
     }
 
-    carp "no mail-dmarc.ini found; using bundled defaults.\n";
+    # once per process: a mail filter that makes a new object for each
+    # message would otherwise log this for every message
+    carp "no mail-dmarc.ini found; using bundled defaults.\n"
+        if !$Mail::DMARC::Base::_warned_no_ini++;
     return Config::Tiny->read( $self->get_sharefile('mail-dmarc.ini') );
 }
 
