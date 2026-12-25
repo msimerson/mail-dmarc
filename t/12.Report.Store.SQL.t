@@ -10,6 +10,8 @@ use Test::Exception;
 $Data::Dumper::Sortkeys = 1;
 
 use lib 'lib';
+use lib 't/lib';
+use Mail::DMARC::Test::Store qw( $TEST_DB test_ini );
 
 # must precede the requires below, which would mask a missing load in Store::SQL
 require Mail::DMARC::Report::Store::SQL;
@@ -77,7 +79,7 @@ while ( my $file = readdir( $dir ) ) {
         SKIP: { skip "DBD::$provider not available", 1 }
         next;
     }
-    $sql->config( "$backend_dir/$file" );
+    $sql->config( test_ini("$backend_dir/$file") );
     if ( $provider eq 'Pg' )    { $provider = 'PostgreSQL'; }
     if ( $provider eq 'mysql' ) { $provider = 'MySQL';      }
 
@@ -859,7 +861,7 @@ sub test_cleanup {
     }
 
     if ($provider eq 'SQLite') {
-        unlink "t/reports-test.sqlite";
+        unlink $TEST_DB;
     }
 }
 

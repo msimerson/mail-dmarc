@@ -13,16 +13,18 @@ use IO::Compress::Zip  ();
 
 # Receive builds its own Report, which reads the config from here rather than
 # from the receiver; without it reports land in the bundled default store.
-$ENV{MAIL_DMARC_CONFIG_FILE} = 't/mail-dmarc.ini';
 
 use lib 'lib';
+use lib 't/lib';
+use Mail::DMARC::Test::Store qw( $TEST_DB $TEST_INI );
+$ENV{MAIL_DMARC_CONFIG_FILE} = $TEST_INI;
 use Test::File::ShareDir -share => { -dist => { 'Mail-DMARC' => 'share' } };
 
 my $mod = 'Mail::DMARC::Report::Receive';
 use_ok($mod);
 isa_ok( $mod->new, $mod );
 
-my $DB = 't/reports-test.sqlite';
+my $DB = $TEST_DB;
 
 my %fixture = (
     xml => slurp('t/fixtures/test_dmarc.xml'),

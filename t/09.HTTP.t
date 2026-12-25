@@ -10,6 +10,8 @@ use Test::File::ShareDir
   -share => { -dist => { 'Mail-DMARC' => 'share' } };
 
 use lib 'lib';
+use lib 't/lib';
+use Mail::DMARC::Test::Store qw( $TEST_DB $TEST_INI );
 
 foreach my $req ( 'DBD::SQLite 1.31', 'JSON', 'Net::Server::HTTP' ) {
     eval "use $req";
@@ -268,8 +270,8 @@ sub dispatch {
 }
 
 sub test_dispatch {
-    local $ENV{MAIL_DMARC_CONFIG_FILE} = 't/mail-dmarc.ini';
-    unlink 't/reports-test.sqlite';
+    local $ENV{MAIL_DMARC_CONFIG_FILE} = $TEST_INI;
+    unlink $TEST_DB;
     require Mail::DMARC::Report::Receive;
     Mail::DMARC::Report::Receive->new->from_file('t/fixtures/test_dmarc.xml');
     local $Mail::DMARC::HTTP::report = Mail::DMARC::Report->new;
@@ -316,5 +318,5 @@ sub test_dispatch {
             "dispatch, '$path' serves the viewer" );
     }
 
-    unlink 't/reports-test.sqlite';
+    unlink $TEST_DB;
 }

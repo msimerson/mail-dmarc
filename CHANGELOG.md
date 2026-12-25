@@ -1,5 +1,7 @@
 ### Unreleased
 
+- test: give each test file its own database, so prove -j works
+- test(validate): t/30 runs the real DNS lookups against a mock zone
 - fix(receive): never load external DTDs or entities from a report
 - fix: print the PSL path, MX lookups and subjects only when verbose
 - fix(validate): warn when auto_save fails, not drop it silently

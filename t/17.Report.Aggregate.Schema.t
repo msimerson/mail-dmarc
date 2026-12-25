@@ -8,6 +8,8 @@ use Test::More;
 use Test::File::ShareDir -share => { -dist => { 'Mail-DMARC' => 'share' } };
 
 use lib 'lib';
+use lib 't/lib';
+use Mail::DMARC::Test::Store qw( $TEST_DB $TEST_INI );
 use Mail::DMARC::PurePerl;
 use Mail::DMARC::Report;
 
@@ -33,10 +35,10 @@ my $dmarc = Mail::DMARC::PurePerl->new();
 $dmarc->set_resolver($resolver);
 my $store = $dmarc->report->store;
 
-$store->config('t/mail-dmarc.ini');
-$store->backend->config('t/mail-dmarc.ini');
+$store->config($TEST_INI);
+$store->backend->config($TEST_INI);
 
-die 'Not using test store' if $store->backend->config->{'report_store'}->{'dsn'} ne 'dbi:SQLite:dbname=t/reports-test.sqlite';
+die 'Not using test store' if $store->backend->config->{'report_store'}->{'dsn'} ne "dbi:SQLite:dbname=$TEST_DB";
 
 $dmarc->source_ip('66.128.51.165');
 $dmarc->envelope_to('recipient.example.com');
