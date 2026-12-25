@@ -37,6 +37,7 @@ lib/Mail/DMARC/Report/Send/SMTP.pm
 lib/Mail/DMARC/Report/Sender.pm
 lib/Mail/DMARC/Report/Store.pm
 lib/Mail/DMARC/Report/Store/SQL.pm
+lib/Mail/DMARC/Report/Store/SQL/Grammars/Base.pm
 lib/Mail/DMARC/Report/Store/SQL/Grammars/MySQL.pm
 lib/Mail/DMARC/Report/Store/SQL/Grammars/PostgreSQL.pm
 lib/Mail/DMARC/Report/Store/SQL/Grammars/SQLite.pm
