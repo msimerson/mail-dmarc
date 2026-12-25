@@ -93,25 +93,44 @@ sub save_aggregate( $self, $agg ) {
 # adding the same new domain would wait for this one, then fail on the unique
 # key. A save that later fails leaves its new domains behind, which is harmless.
 sub _resolve_ids( $self, $agg ) {
-    my @domains = $agg->policy_published->domain;
-    foreach my $rec ( @{ $agg->record || [] } ) {
-        push @domains, grep {$_} map { $rec->identifiers->$_ } qw/ header_from envelope_to envelope_from /;
-        push @domains, map { $_->{domain} // () } @{ $rec->auth_results->spf  || [] },
-            grep {$_} @{ $rec->auth_results->dkim || [] };
+    my $policy_domain = $agg->policy_published->domain;
+    my %domain_id     = ( $policy_domain => $self->get_domain_id($policy_domain) );
+    foreach my $domain ( _record_domains($agg) ) {
+        next if $domain_id{$domain};
+        try { $domain_id{$domain} = $self->get_domain_id($domain) }
+        catch ($e) {
+            # left out, so its record fails again under its savepoint and is
+            # skipped there
+            die $e if $self->_transient_db_error;    ## no critic (Carp)
+        }
     }
-    my %domain_id = map { $_ => $self->get_domain_id($_) } grep {$_} @domains;
     return { author_id => $self->get_author_id( $agg->metadata ), domain_id => \%domain_id };
 }
 
-# Locks, deadlocks, timeouts and lost connections, in the words of MySQL,
-# PostgreSQL and SQLite. These say nothing about the record, so the report
-# fails whole and its redelivery can store it.
-my $TRANSIENT_DB_ERROR = qr/
-      Lock\ wait\ timeout | Deadlock\ found | server\ has\ gone\ away | Lost\ connection
-    | deadlock\ detected | could\ not\ serialize | could\ not\ obtain\ lock
-    | canceling\ statement | terminating\ connection | server\ closed\ the\ connection
-    | database\ (?:table\ )?is\ locked
-/x;
+sub _record_domains($agg) {
+    my @domains;
+    foreach my $rec ( @{ $agg->record || [] } ) {
+        push @domains, map { $rec->identifiers->$_ } qw/ header_from envelope_to envelope_from /;
+        push @domains, map { $_->{domain} } @{ $rec->auth_results->spf || [] },
+            grep {$_} @{ $rec->auth_results->dkim || [] };
+    }
+    return grep {$_} @domains;
+}
+
+# Locks, deadlocks, timeouts and lost connections say nothing about the
+# record, so the report fails whole and its redelivery can store it. Known by
+# the driver's code, not its message, which can quote the report's values.
+my %is_transient = (
+    mysql      => sub ( $err, $state ) { grep { $err == $_ } 1205, 1213, 2006, 2013 },
+    postgresql => sub ( $err, $state ) { $state =~ /\A(?:40|08|57|55P03)/ },
+    sqlite     => sub ( $err, $state ) { $err == 5 || $err == 6 },    # BUSY, LOCKED
+);
+
+sub _transient_db_error($self) {
+    my $db_error = $self->{_db_error} or return 0;
+    my ( $err, $state ) = @$db_error;
+    return $is_transient{ $self->grammar->language }->( $err // 0, $state // '' ) ? 1 : 0;
+}
 
 # A record the database refuses, such as an overlong DKIM selector, costs that
 # record and not the report. The savepoint undoes its partial rows, and also
@@ -123,7 +142,7 @@ sub _insert_record_or_skip( $self, $rid, $rec ) {
         $self->_savepoint('release');
     }
     catch ($e) {
-        die $e if $e =~ $TRANSIENT_DB_ERROR;    ## no critic (Carp)
+        die $e if $self->_transient_db_error;    ## no critic (Carp)
         $self->_savepoint('rollback_to');
         $self->_savepoint('release');
         my $ip = $rec->row->source_ip // '';
@@ -872,10 +891,12 @@ sub query( $self, $query, $params = undef, @extra ) {
     my @params = !defined $params ? () : ref $params eq 'ARRAY' ? @$params : ($params);
 
     my $result;
+    $self->{_db_error} = undef;
     try {
         $result = $self->db_connect->query( $query, @params );
     }
     catch ($e) {
+        $self->{_db_error} = [ $DBI::err, $DBI::state ];
         my @c = caller;
         no warnings 'uninitialized';    ## no critic (NoWarnings)
         croak "query called by $c[0], $c[2] failed: $e\t$query\n\t" . join( ', ', @params );

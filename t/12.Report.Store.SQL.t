@@ -129,6 +129,7 @@ while ( my $file = readdir( $dir ) ) {
     test_save_aggregate_redelivered($provider);
     test_save_aggregate_skips_bad_record($provider);
     test_save_aggregate_fails_on_transient_error($provider);
+    test_save_aggregate_skips_refused_domain($provider);
     test_save_aggregate_resolves_ids_first($provider);
     test_retrieve_sorted_by_end($provider);
     test_delete_large_report($provider);
@@ -200,18 +201,61 @@ sub reports_stored {
 
 sub test_save_aggregate_fails_on_transient_error {
     my ($provider) = @_;
+    my ( $err, $state ) = @{
+        {   MySQL      => [ 1205, 'HY000' ],
+            PostgreSQL => [ 7,    '55P03' ],
+            SQLite     => [ 5,    'HY000' ],
+        }->{$provider}
+    };
     my $before = reports_stored();
+    my $query  = \&DBIx::Simple::query;
     {
         no warnings 'redefine';
-        local *Mail::DMARC::Report::Store::SQL::insert_agg_record = sub {
-            die "DBD::mysql::st execute failed: Lock wait timeout exceeded; try restarting transaction\n";
+        local *DBIx::Simple::query = sub {
+            my ( $db, $statement ) = @_;
+            $db->dbh->set_err( $err, 'lock wait timeout', $state )
+                if $statement =~ /^\s*INSERT INTO "?report_record\b/;
+            return $query->(@_);
         };
         throws_ok {
             $sql->save_aggregate(
                 received_aggregate( "transient-$provider", [ '192.0.2.10', 'one.example' ] ) );
-        } qr/Lock wait timeout/, "save_aggregate, a lock timeout fails the report ($provider)";
+        } qr/lock wait timeout/, "save_aggregate, a lock timeout fails the report ($provider)";
     }
     is( reports_stored(), $before, "save_aggregate, and stores none of it ($provider)" );
+
+    # a report's own text, such as a field reading "Lock wait timeout", is
+    # not a database error
+    my $rid;
+    {
+        no warnings 'redefine';
+        local *Mail::DMARC::Report::Store::SQL::insert_agg_record
+            = sub { die "Lock wait timeout exceeded\n" };
+        stderr_like {
+            $rid = $sql->save_aggregate(
+                received_aggregate( "lock-text-$provider", [ '192.0.2.10', 'one.example' ] ) );
+        } qr/skipped a record/, "save_aggregate, error text alone does not fail the report ($provider)";
+    }
+    ok( $rid, "save_aggregate, and the report is stored ($provider)" );
+}
+
+sub test_save_aggregate_skips_refused_domain {
+    my ($provider) = @_;
+    my $get_domain_id = \&Mail::DMARC::Report::Store::SQL::get_domain_id;
+    my $rid;
+    {
+        no warnings 'redefine';
+        local *Mail::DMARC::Report::Store::SQL::get_domain_id = sub {
+            die "domain too long\n" if $_[1] eq 'refused.example';
+            return $get_domain_id->(@_);
+        };
+        stderr_like {
+            $rid = $sql->save_aggregate( received_aggregate( "refused-domain-$provider",
+                [ '192.0.2.10', 'refused.example' ], [ '192.0.2.11', 'two.example' ] ) );
+        } qr/skipped a record from 192\.0\.2\.10/,
+            "save_aggregate, a record whose domain is refused is skipped ($provider)";
+    }
+    is_deeply( stored_rows($rid), ['two.example'], "save_aggregate, and the rest stored ($provider)" );
 }
 
 # Concurrent saves of the same new domain collide if its INSERT waits inside
