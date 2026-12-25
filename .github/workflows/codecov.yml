@@ -55,4 +55,6 @@ jobs:
       - name: Coveralls
         env:
           COVERALLS_REPO_TOKEN: ${{ secrets.COVERALLS_REPO_TOKEN }}
+          # pull requests from forks get no secrets, so the upload fails
+          COVERALLS_NO_FAIL: 1
         run: cover -test -report coveralls
