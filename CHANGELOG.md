@@ -1,5 +1,7 @@
 ### Unreleased
 
+- fix(receive): cap decompressed report size (CWE-409)
+
 ### 2.20261213
 
 - fix(dist): include t/fixtures in the CPAN release #326
