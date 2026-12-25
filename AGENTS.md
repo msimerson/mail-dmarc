@@ -61,6 +61,7 @@ Tool-specific instruction files should defer to this file.
   2. `make test`
 - Author checks (when relevant):
   - `AUTHOR_TESTING=1 prove xt/author-critic.t`
+- `t/12` tests MySQL and PostgreSQL only with `MAIL_DMARC_TEST_DB=1`, against a database named `dmarc_report_test` (`.test/install-db.sh` creates it). It empties every table there.
 - Many tests are dependency-sensitive (DBD drivers, XML validators, optional modules) and may skip conditionally; preserve skip logic.
 
 ## Changelog and documentation conventions
