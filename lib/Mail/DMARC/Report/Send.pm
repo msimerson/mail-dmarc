@@ -3,7 +3,7 @@ use strict;
 use warnings;
 use feature 'signatures';
 
-our $VERSION = '2.20261213';
+our $VERSION = '2.20261225';
 
 use parent 'Mail::DMARC::Base';
 
@@ -54,7 +54,7 @@ Mail::DMARC::Report::Send - report sending dispatch class
 
 =head1 VERSION
 
-version 2.20261213
+version 2.20261225
 
 =head1 DESCRIPTION
 

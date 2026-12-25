@@ -3,7 +3,7 @@ use strict;
 use warnings;
 use feature 'signatures';
 
-our $VERSION = '2.20261213';
+our $VERSION = '2.20261225';
 
 use Carp;
 use Data::Dumper;
@@ -206,7 +206,7 @@ Mail::DMARC::Report::Aggregate - aggregate report object
 
 =head1 VERSION
 
-version 2.20261213
+version 2.20261225
 
 =head1 DESCRIPTION
 
