@@ -1,5 +1,7 @@
 ### Unreleased
 
+- chore(release): publish the GitHub release after the CPAN upload
+
 ### 2.20261225
 
 - fix(base): warn once per process when mail-dmarc.ini is not found
