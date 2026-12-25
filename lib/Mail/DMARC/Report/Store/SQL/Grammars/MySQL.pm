@@ -31,12 +31,8 @@ sub and_ip_arg( $self, $column ) {
     return $self->and_arg($column);
 }
 
-sub report_record_id {
-    return 'SELECT id FROM report_record WHERE report_id=?';
-}
-
-sub delete_from_where_record_in( $self, $table ) {
-    return "DELETE FROM $table WHERE report_record_id IN (??)";
+sub delete_from_where_report_record( $self, $table ) {
+    return "DELETE FROM $table WHERE report_record_id IN (SELECT id FROM report_record WHERE report_id=?)";
 }
 
 sub delete_from_where_report( $self, $table ) {
@@ -64,7 +60,7 @@ sub insert_author {
 }
 
 sub select_report_id {
-    return 'SELECT id FROM report WHERE uuid=? AND author_id=?';
+    return 'SELECT id FROM report WHERE uuid=? AND author_id=? AND from_domain_id=? AND begin=? AND end=?';
 }
 
 sub select_id_with_end {
