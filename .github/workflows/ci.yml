@@ -25,33 +25,86 @@ jobs:
     container:
       image: perl:${{ matrix.perl-version }}
 
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_DB: dmarc_report
+          POSTGRES_HOST_AUTH_METHOD: trust
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_DATABASE: dmarc_report
+          MYSQL_ALLOW_EMPTY_PASSWORD: "yes"
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+
     steps:
       - uses: actions/checkout@v6
         with:
           fetch-depth: 1
 
       - name: Install Perl Modules with cpanm
-        uses: perl-actions/install-with-cpanm@v2
-        continue-on-error: true
-        with:
-          install: |
-            Config::Tiny
-            File::ShareDir
-            Net::DNS::Resolver
-            DBD::SQLite
-            DBD::Pg
-            DBD::mysql
-            Email::MIME
-            XML::LibXML
-            Email::Sender
-            DBIx::Simple
-            HTTP::Tiny
-            Test::File::ShareDir
-            Test::Output
-            Test::Exception
-            Net::DNS::Resolver::Mock
-          sudo: false
+        run: >-
+          cpanm --notest
+          Config::Tiny
+          File::ShareDir
+          Net::DNS::Resolver
+          DBD::SQLite
+          DBD::Pg
+          Email::MIME
+          XML::LibXML
+          Email::Sender
+          DBIx::Simple
+          HTTP::Tiny
+          Test::File::ShareDir
+          Test::Output
+          Test::Exception
+          Net::DNS::Resolver::Mock
 
       - run: perl Makefile.PL
       - run: make test
       - run: make disttest
+
+      - name: Install database clients
+        run: >-
+          apt-get update &&
+          apt-get install -y --no-install-recommends
+          postgresql-client default-mysql-client default-libmysqlclient-dev
+
+      # t/12 adds rows that a second run collides with, so each backend gets a
+      # fresh schema and one run. The stock DSNs have no host, which keeps the
+      # steps above from reaching these services.
+      - name: Test PostgreSQL
+        id: pg
+        shell: bash
+        env:
+          PGHOST: postgres
+          PGUSER: postgres
+        run: |
+          psql -v ON_ERROR_STOP=1 -d dmarc_report -f share/mail_dmarc_schema.pgsql
+          psql -v ON_ERROR_STOP=1 -d dmarc_report -f share/mail_dmarc_indexes.pgsql
+          prove -lv t/12.Report.Store.SQL.t | tee t12-pg.log
+          grep -q ' - db_connect: PostgreSQL$' t12-pg.log
+
+      # DBD::mysql 5 builds only against MySQL 8 client libraries, and the
+      # perl image has MariaDB's
+      - name: Test MySQL
+        if: success() || steps.pg.conclusion == 'failure'
+        shell: bash
+        run: |
+          cpanm --notest 'DBD::mysql~<5'
+          mysql --skip-ssl -h mysql -u root dmarc_report < share/mail_dmarc_schema.mysql
+          mysql --skip-ssl -h mysql -u root dmarc_report < share/mail_dmarc_indexes.mysql
+          sed -i 's/database=dmarc_report;port=3306/database=dmarc_report;host=mysql;port=3306/' \
+              t/backends/mail-dmarc.sql.mysql.ini
+          prove -lv t/12.Report.Store.SQL.t | tee t12-mysql.log
+          grep -q ' - db_connect: MySQL$' t12-mysql.log

@@ -28,27 +28,23 @@ jobs:
           fetch-depth: 1
 
       - name: Install Perl Modules
-        uses: perl-actions/install-with-cpanm@v2
-        continue-on-error: true
-        with:
-          install: |
-            Config::Tiny
-            File::ShareDir
-            Net::DNS::Resolver
-            DBD::SQLite
-            DBD::Pg
-            DBD::mysql
-            Email::MIME
-            XML::LibXML
-            Email::Sender
-            DBIx::Simple
-            HTTP::Tiny
-            Test::File::ShareDir
-            Test::Output
-            Test::Exception
-            Devel::Cover::Report::Coveralls
-            Net::DNS::Resolver::Mock
-          sudo: false
+        run: >-
+          cpanm --notest
+          Config::Tiny
+          File::ShareDir
+          Net::DNS::Resolver
+          DBD::SQLite
+          DBD::Pg
+          Email::MIME
+          XML::LibXML
+          Email::Sender
+          DBIx::Simple
+          HTTP::Tiny
+          Test::File::ShareDir
+          Test::Output
+          Test::Exception
+          Devel::Cover::Report::Coveralls
+          Net::DNS::Resolver::Mock
 
       - run: perl Makefile.PL
 

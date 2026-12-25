@@ -28,12 +28,10 @@ jobs:
           fetch-depth: 1
 
       - name: Install Perl Modules
-        uses: perl-actions/install-with-cpanm@v2
-        with:
-          install: |
-            Test::More
-            Test::Perl::Critic
-          sudo: false
+        run: >-
+          cpanm --notest
+          Test::More
+          Test::Perl::Critic
 
       - run: perl Makefile.PL
 

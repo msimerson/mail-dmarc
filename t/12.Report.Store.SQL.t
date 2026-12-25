@@ -725,7 +725,9 @@ sub test_cleanup {
     my ($provider) = @_;
 
     if ( $provider eq 'PostgreSQL' ) {
-        ok ( $sql->query(
+        # query() refuses a statement that affects no rows, and a TRUNCATE
+        # reports none
+        ok( $sql->dbix->dbh->do(
             'TRUNCATE author, domain, report,
                 report_error, report_policy_published,
                 report_record, report_record_dkim, report_record_reason,
