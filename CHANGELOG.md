@@ -1,6 +1,6 @@
 ### Unreleased
 
-- fix(receive): cap decompressed report size (CWE-409)
+- fix(receive): cap decompressed size, reported by Jorge Cordova Pelayo
 
 ### 2.20261213
 
