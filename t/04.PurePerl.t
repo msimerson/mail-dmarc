@@ -7,6 +7,7 @@ use Data::Dumper;
 use Net::DNS::Resolver::Mock;
 use Test::More;
 use Test::Exception;
+use Test::Output;
 use URI;
 
 use Test::File::ShareDir
@@ -157,6 +158,7 @@ test_is_aligned();
 test_is_whitelisted();
 test_discover_policy();
 test_validate();
+test_validate_auto_save_failure();
 test_validate_t_tag();
 test_validate_invalid_sp();
 test_validate_psd_y();
@@ -486,6 +488,22 @@ sub sample_dmarc {
         spf           => [ { domain => 'unrelated.example.com', scope => 'mfrom', result => 'pass' } ],
         @_,
     );
+}
+
+sub test_validate_auto_save_failure {
+    my $dmarc = Mail::DMARC::PurePerl->new( sample_dmarc(
+        header_from => 'tnpi.net',
+        spf         => [ { domain => 'tnpi.net', scope => 'mfrom', result => 'pass' } ],
+    ) );
+    $dmarc->set_resolver($resolver);
+    local $dmarc->config->{report_store}{auto_save} = 1;
+    no warnings 'redefine';
+    local *Mail::DMARC::PurePerl::save_aggregate = sub { die "store is down\n" };
+
+    my $result;
+    stderr_like { $result = $dmarc->validate } qr/auto_save failed: store is down/,
+        'validate, warns when auto_save fails';
+    is( $result->result, 'pass', 'validate, and still returns its result' );
 }
 
 sub test_validate {

@@ -3,6 +3,7 @@ use warnings;
 
 use Test::More;
 use Test::Exception;
+use Test::Output;
 
 use Email::MIME;
 use Email::Simple;
@@ -589,6 +590,8 @@ sub test_get_submitter_from_subject {
         is( $recv->get_submitter_from_subject( $subjects{$dom} ),
             $dom, "get_submitter_from_subject, $dom" );
     }
+    stdout_is { $recv->get_submitter_from_subject( $subjects{'aol.com'} ) } '',
+        'get_submitter_from_subject, prints nothing';
 
     $recv->report->init();
     my $meta = $recv->report->aggregate->metadata;

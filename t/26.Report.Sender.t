@@ -224,6 +224,19 @@ subtest 'an https rua is skipped, its mailto sibling still delivered' => sub {
     cmp_ok( reports_queued(), '==', 0, 'and the report is retired' );
 };
 
+subtest 'run leaves @ARGV to its caller' => sub {
+    queue_one_report();
+    local $ENV{MAIL_DMARC_CONFIG_FILE} = my $ini = smarthost_ini();
+    local @ARGV = ( '--delay', '0', 'unrelated' );
+
+    my $sender = Mail::DMARC::Report::Sender->new;
+    $sender->{smarthost} = [ Email::Sender::Transport::Test->new ];
+    $sender->run;
+
+    is_deeply( \@ARGV, [ '--delay', '0', 'unrelated' ], '@ARGV is untouched' );
+    unlink $ini;
+};
+
 subtest 'a 5xx on one rung does not stop the ladder' => sub {
     queue_one_report();
 

@@ -8,7 +8,6 @@ no warnings 'experimental::try';    ## no critic (ProhibitNoWarnings)
 
 use Carp;
 use Encode;
-use Getopt::Long;
 use Sys::Syslog qw(:standard :macros);
 use Mail::DMARC::Report;
 use Email::Sender::Simple qw{ sendmail };
@@ -203,33 +202,19 @@ sub get_dkim_key($self) {
             require Mail::DKIM::PrivateKey;
             require Mail::DKIM::Signer;
             require Mail::DKIM::TextWrap;
-        } catch ($e) { };
-        if ( UNIVERSAL::can( 'Mail::DKIM::Signer', "new" ) ) {
-            my $file = $report->config->{report_sign}->{keyfile};
-            $self->{dkim_key} = Mail::DKIM::PrivateKey->load( 'File' => $file, );
-            if ( !$self->{dkim_key} ) {
-                die "Could not load DKIM key $file";
-            }
         }
-        else {
-            die
-                'DKIM signing requested but Mail::DKIM could not be loaded. Please check that Mail::DKIM is installed.';
+        catch ($e) {
+            die "DKIM signing requested but Mail::DKIM could not be loaded: $e";
         }
+        my $file = $report->config->{report_sign}->{keyfile};
+        $self->{dkim_key} = Mail::DKIM::PrivateKey->load( 'File' => $file, )
+            or die "Could not load DKIM key $file";
         $self->log_output('DKIM signing key loaded');
         return $self->{dkim_key};
     }
 }
 
 sub run($self) {
-
-    GetOptions(
-        'verbose+'  => \$self->{verbose},
-        'delay=i'   => \$self->{send_delay},
-        'batch=i'   => \$self->{batch_size},
-        'timeout=i' => \$self->{alarm_at},
-        'syslog+'   => \$self->{syslog},
-    );
-
     openlog( 'dmarc_send_reports', 'pid', LOG_MAIL ) if $self->{syslog};
     $self->log_output('dmarc_send_reports starting up');
 

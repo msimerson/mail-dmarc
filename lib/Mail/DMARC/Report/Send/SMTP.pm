@@ -17,13 +17,13 @@ use POSIX;
 use parent 'Mail::DMARC::Base';
 
 sub get_domain_mx( $self, $domain ) {
-    print "getting MX for $domain\n";
+    print "getting MX for $domain\n" if $self->verbose;
     my $query;
     try {
         $query = $self->get_resolver->send( $domain, 'MX' );
     }
-    catch ($error) {
-        print "\terror: $error";
+    catch ($e) {
+        carp "MX lookup for $domain failed: $e";
     }
     return [] if !$query;
 
@@ -31,11 +31,9 @@ sub get_domain_mx( $self, $domain ) {
     for my $rr ( $query->answer ) {
         next if $rr->type ne 'MX';
         push @mx, { pref => $rr->preference, addr => $rr->exchange };
-        print $rr->exchange if $self->verbose;
+        print $rr->exchange . "\n" if $self->verbose;
     }
-    if ( $self->verbose ) {
-        print "found " . scalar @mx . "MX exchanges\n";
-    }
+    print "found " . scalar @mx . " MX exchanges\n" if $self->verbose;
     return \@mx;
 }
 

@@ -320,7 +320,6 @@ sub get_submitter_from_subject( $self, $subject ) {
     # to a supplied ABNF. Rather than "require" such conformance, this method is
     # more concerned with reliably extracting the submitter domain. Quickly.
     $subject = lc Encode::decode( 'MIME-Header', $subject );
-    print $subject . "\n";
     $subject = substr( $subject, 8 ) if 'subject:' eq substr( $subject, 0, 8 );
     $subject =~ s/(?:report\sdomain|submitter|report-id)//gx;   # strip keywords
     $subject =~ s/\s+//g;                                       # remove white space

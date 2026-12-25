@@ -23,19 +23,14 @@ sub new( $class, @args ) {
     }, $class;
 }
 
-my $_fake_time;
+my $fake_time;
 
-sub time ($self) {    ## no critic
-                      # Ability to return a fake time for testing
-    my $time
-        = defined $Mail::DMARC::Base::_fake_time
-        ? $Mail::DMARC::Base::_fake_time
-        : time;
-    return $time;
+sub time ($self) {    ## no critic (BuiltinHomonyms)
+    return $fake_time // CORE::time;
 }
 
 sub set_fake_time ( $self, $time ) {
-    $Mail::DMARC::Base::_fake_time = $time;
+    $fake_time = $time;
     return;
 }
 
@@ -203,7 +198,7 @@ sub find_psl_file($self) {
 
     foreach my $path ( $self->get_prefix($file) ) {
         if ( -f $path && -r $path ) {
-            print "using $path for Public Suffix List\n";    # if $self->verbose;
+            print "using $path for Public Suffix List\n" if $self->verbose;
             return $path;
         }
     }
@@ -212,6 +207,16 @@ sub find_psl_file($self) {
     return $self->get_sharefile('public_suffix_list');
 }
 
+my %rdata_method = (
+    A    => 'address',
+    AAAA => 'address',
+    MX   => 'exchange',
+    NS   => 'nsdname',
+    PTR  => 'ptrdname',
+    SPF  => 'txtdata',
+    TXT  => 'txtdata',
+);
+
 sub has_dns_rr( $self, $type, $domain ) {
     my @matches;
     my $res   = $self->get_resolver();
@@ -219,17 +224,10 @@ sub has_dns_rr( $self, $type, $domain ) {
         return 0 if !wantarray;
         return @matches;
     };
+    my $rdata = $rdata_method{$type} // 'rdstring';
     for my $rr ( $query->answer ) {
         next if $rr->type ne $type;
-        push @matches,
-              $rr->type eq 'A'    ? $rr->address
-            : $rr->type eq 'PTR'  ? $rr->ptrdname
-            : $rr->type eq 'NS'   ? $rr->nsdname
-            : $rr->type eq 'TXT'  ? $rr->txtdata
-            : $rr->type eq 'SPF'  ? $rr->txtdata
-            : $rr->type eq 'AAAA' ? $rr->address
-            : $rr->type eq 'MX'   ? $rr->exchange
-            :                       $rr->answer;
+        push @matches, $rr->$rdata;
     }
     return scalar @matches if !wantarray;
     return @matches;
