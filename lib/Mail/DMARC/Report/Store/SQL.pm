@@ -209,15 +209,12 @@ sub delete_report( $self, $report_id = undef ) {
 
     return $self->in_transaction(
         sub {
-            # SQLite does not cascade deletes through its FKs, so clean each table
-            my $rows    = $self->query( $self->grammar->report_record_id, [$report_id] );
-            my @row_ids = map { $_->{id} } @$rows;
-
-            if (@row_ids) {
-                foreach my $table (qw/ report_record_spf report_record_dkim report_record_reason /) {
-                    $self->query( $self->grammar->delete_from_where_record_in($table),
-                        \@row_ids );
-                }
+            # SQLite does not cascade deletes through its FKs, so clean each
+            # table. A subquery, not a list of row ids, so a report of any
+            # size stays under the database's limit on bind parameters.
+            foreach my $table (qw/ report_record_spf report_record_dkim report_record_reason /) {
+                $self->query( $self->grammar->delete_from_where_report_record($table),
+                    [$report_id] );
             }
             foreach my $table (qw/ report_policy_published report_record report_error /) {
                 $self->query( $self->grammar->delete_from_where_report($table),
@@ -269,9 +266,11 @@ sub _report_id( $self, $aggr ) {
     my $ids;
     if ( $meta->uuid ) {
 
-        # received reports are stored under their uuid, so look them up by it
+        # received reports are stored under their uuid. The domain and dates
+        # must match as well, so a forged report reusing a reporter's ID is
+        # not taken for its redelivery.
         $ids = $self->query( $self->grammar->select_report_id,
-            [ $meta->uuid, $author_id ] );
+            [ $meta->uuid, $author_id, $from_dom_id, $meta->begin, $meta->end ] );
     }
     else {
         # Reports submitted by our local MTA will not have a report ID
