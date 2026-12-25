@@ -13,3 +13,4 @@ assure_changes_has_entry || exit
 .release/update-readme.sh
 .release/tag.sh
 .release/publish-to-cpan.sh
+.release/publish-gh-release.sh
