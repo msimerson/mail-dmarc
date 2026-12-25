@@ -9,7 +9,6 @@ no warnings 'experimental::try';    ## no critic (ProhibitNoWarnings)
 use Carp;
 use Data::Dumper;
 use DBIx::Simple;
-use File::ShareDir;
 
 use Mail::DMARC::Report::Store::SQL::Grammars::MySQL;
 use Mail::DMARC::Report::Store::SQL::Grammars::SQLite;
@@ -832,9 +831,9 @@ sub apply_db_schema( $self, $file ) {
     return;
 }
 
+# Never ./share: its SQL is run, and the working directory may be anyone's.
 sub get_db_schema( $self, $file ) {
-    return "share/$file" if -f "share/$file";                   # when testing
-    return File::ShareDir::dist_file( 'Mail-DMARC', $file );    # when installed
+    return $self->get_sharefile($file);
 }
 
 sub query( $self, $query, $params = undef, @extra ) {

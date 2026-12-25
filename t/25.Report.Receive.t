@@ -42,6 +42,7 @@ test_from_file_zip();
 test_from_file_rfc9990_namespace();
 test_from_file_fo_zero();
 test_max_report_size();
+test_xml_external_entity();
 test_redelivered_report();
 test_decompression_bomb();
 test_from_file_errors();
@@ -333,6 +334,28 @@ sub test_from_email_file {
 
     is( $recv->from_file("$tmp"), 'aggregate', 'from_file with a saved email' );
     is( scalar @{ stored_reports($recv) }, 1, 'its report is stored' );
+}
+
+sub test_xml_external_entity {
+    my $dir    = File::Temp->newdir;
+    my $secret = "$dir/secret.txt";
+    open my $fh, '>', $secret or die "open $secret: $!";
+    print {$fh} "local-file-contents";
+    close $fh;
+
+    my $xml = $fixture{xml};
+    $xml =~ s{\?>}{?>\n<!DOCTYPE feedback [<!ENTITY leak SYSTEM "file://$secret">]>};
+    $xml =~ s{<org_name>[^<]*</org_name>}{<org_name>Test Sender&leak;</org_name>};
+
+    # the defaults of older XML::LibXML, which loaded and expanded them
+    no warnings 'once';
+    local $XML::LibXML::XML_LIBXML_PARSE_DEFAULTS = XML::LibXML::XML_PARSE_NODICT()
+        | XML::LibXML::XML_PARSE_DTDLOAD() | XML::LibXML::XML_PARSE_NOENT();
+
+    my $recv = fresh_receiver();
+    $recv->handle_body($xml);
+    unlike( $recv->report->aggregate->metadata->org_name // '', qr/local-file-contents/,
+        'handle_body, an external entity does not read a local file' );
 }
 
 sub test_from_file_xml {

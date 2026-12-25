@@ -224,12 +224,7 @@ sub serve_file($path) {
     my ($extension) = ( split /\./, $file )[-1];
     return serve_pretty_error("$extension not recognized") if !$mimes{$extension};
 
-    my $dir = "share/html";    # distribution dir
-    if ( !-d $dir ) {
-        $dir = File::ShareDir::dist_dir('Mail-DMARC');    # installed loc.
-        $dir .= "/html";
-    }
-    return serve_pretty_error("no such path") if !$dir;
+    my $dir = File::ShareDir::dist_dir('Mail-DMARC') . '/html';
     return serve_gzip("$dir/$path.gz")        if -f "$dir/$path.gz";
     return serve_pretty_error("no such file") if !-f "$dir/$path";
 
