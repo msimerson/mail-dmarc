@@ -126,6 +126,10 @@ sub assemble_too_big_message_object( $self, $to, $body ) {
             To      => $to,
             Date    => $self->get_timestamp_rfc2822,
             Subject => 'DMARC too big report',
+
+            # RFC 3834: autoresponders must not reply, else their reply is
+            # itself reported on, and the report draws another reply
+            'Auto-Submitted' => 'auto-generated',
         ],
         parts => [@parts],
     ) or croak "unable to assemble message\n";
@@ -168,6 +172,7 @@ sub assemble_message_object( $self, $agg_ref, $to, $shrunk ) {
             To      => $to,
             Date    => $self->get_timestamp_rfc2822,
             Subject => $self->get_subject($agg_ref),
+            'Auto-Submitted' => 'auto-generated',
         ],
         parts => [@parts],
     ) or croak "unable to assemble message\n";
