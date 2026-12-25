@@ -41,6 +41,7 @@ test_from_file_zip();
 test_from_file_rfc9990_namespace();
 test_from_file_fo_zero();
 test_max_report_size();
+test_redelivered_report();
 test_decompression_bomb();
 test_from_file_errors();
 test_from_mbox();
@@ -349,6 +350,31 @@ sub test_from_file_xml {
     is( $recv->from_file($file), 'aggregate', 'from_file with an RFC named XML file' );
     is( stored_reports($recv)->[0]{rows}[0]{envelope_to},
         'receiver.example', 'RFC named file, receiver from the filename' );
+}
+
+sub test_redelivered_report {
+    my $recv = fresh_receiver();
+    for ( 1 .. 2 ) {
+        is( $recv->from_file('t/fixtures/test_dmarc.xml'), 'aggregate', "from_file, delivery $_" );
+    }
+    my $reports = stored_reports($recv);
+    is( scalar @$reports,                  1, 'a report read twice is stored once' );
+    is( scalar @{ $reports->[0]{rows} }, 1, 'with its one record once' );
+
+    # the Subject's Report-ID differs from the XML's, and the report is
+    # stored under the Subject's
+    $recv = fresh_receiver();
+    my $email = report_email(
+        content_type => 'application/gzip',
+        filename     => 'google.example!example.com!1!2.xml.gz',
+        body         => $fixture{gz},
+    );
+    for ( 1 .. 2 ) {
+        is( $recv->from_email_simple($email), 'aggregate', "from_email_simple, delivery $_" );
+    }
+    $reports = stored_reports($recv);
+    is( scalar @$reports,                  1, 'a report emailed twice is stored once' );
+    is( scalar @{ $reports->[0]{rows} }, 1, 'with its one record once' );
 }
 
 sub test_max_report_size {

@@ -74,7 +74,7 @@ while ( my $file = readdir( $dir ) ) {
     }
     eval "use DBD::$provider";
     if ($@) {
-        ok( 1, "Skipping $provider, DBD::$provider not available" );
+        SKIP: { skip "DBD::$provider not available", 1 }
         next;
     }
     $sql->config( "$backend_dir/$file" );
@@ -82,9 +82,10 @@ while ( my $file = readdir( $dir ) ) {
     if ( $provider eq 'mysql' ) { $provider = 'MySQL';      }
 
     test_db_connect( $provider ) or do {
-        ok(1, "Skipping $provider, unable to connect");
+        SKIP: { skip "unable to connect to $provider", 1 }
         next;
     };
+    empty_tables();
     test_grammar_loaded( $provider );
     test_insert_error( $provider );
 
@@ -117,6 +118,8 @@ while ( my $file = readdir( $dir ) ) {
     test_populate_agg_records();
 
     test_aggregates();
+    test_save_aggregate_redelivered($provider);
+    test_save_aggregate_is_atomic($provider);
     test_sqlite_ip_blob();
     test_policy_published_rfc9990();
     test_warn_if_schema_outdated($provider);
@@ -129,27 +132,86 @@ exit;
 
 sub test_insert_error {
     my ($provider) = @_;
-    my $msg = "STDERR has expected warning ($provider)";
+    my %db_error = (
+        SQLite     => [ qr/no such table: reporting/, qr/no column named domin/ ],
+        MySQL      => [ qr/Table '\w+\.reporting' doesn't exist/, qr/Unknown column 'domin'/ ],
+        PostgreSQL => [
+            qr/relation "reporting" does not exist/,
+            qr/column "domin" of relation "report" does not exist/
+        ],
+    );
+    my ( $bad_table, $bad_column ) = @{ $db_error{$provider} };
 
-    if ($provider eq 'PostgreSQL') {
-        stderr_is { test_query_insert() } 'DBI error: ERROR:  relation "reporting" does not exist
-LINE 1: INSERT INTO "reporting" ("domain", "begin", "end") VALUES ($...
-                    ^
-DBI error: ERROR:  column "domin" of relation "report" does not exist
-LINE 1: INSERT INTO "report" ("domin", "begin", "end") VALUES ($1, $...
-                              ^
-', $msg;
+    stderr_is {
+        throws_ok {
+            $sql->query( $sql->grammar->insert_into( 'reporting', [ 'domain', 'begin', 'end' ] ),
+                [ 'a.example', 1, 2 ] );
+        } $bad_table, "query error names the missing table ($provider)";
+        throws_ok {
+            $sql->query( $sql->grammar->insert_into( 'report', [ 'domin', 'begin', 'end' ] ),
+                [ 'a.example', 1, 2 ] );
+        } $bad_column, "query error names the missing column ($provider)";
+    } '', "query errors are not also printed ($provider)";
+}
+
+sub received_aggregate {
+    my ( $report_id, @records ) = @_;
+    my $agg = Mail::DMARC::Report::Aggregate->new;
+    $agg->metadata->org_name('Redelivery Test Co');
+    $agg->metadata->email('dmarc@redelivery.example');
+    $agg->metadata->report_id($report_id);
+    $agg->metadata->uuid($report_id);
+    $agg->metadata->begin(1700000000);
+    $agg->metadata->end(1700086399);
+    my $pol = Mail::DMARC::Policy->new('v=DMARC1; p=reject');
+    $pol->domain('redelivery.example');
+    $agg->policy_published($pol);
+
+    foreach my $r (@records) {
+        my ( $ip, $header_from ) = @$r;
+        my $rec = Mail::DMARC::Report::Aggregate::Record->new;
+        $rec->identifiers( header_from => $header_from );
+        $rec->row(
+            source_ip        => $ip,
+            count            => 1,
+            policy_evaluated => { disposition => 'none', dkim => 'pass', spf => 'pass' },
+        );
+        $agg->record($rec);
     }
-    elsif ($provider eq 'SQLite') {
-        stderr_is { test_query_insert() } 'DBI error: no such table: reporting
-DBI error: table report has no column named domin
-', $msg;
-    }
-    elsif ($provider eq 'MySQL') {
-        stderr_is { test_query_insert() } 'DBI error: Table \'dmarc_report.reporting\' doesn\'t exist
-DBI error: Unknown column \'domin\' in \'field list\'
-', $msg;
-    }
+    return $agg;
+}
+
+sub stored_rows {
+    my ($rid) = @_;
+    return [ sort map { $_->{header_from} } @{ $sql->get_rr( rid => $rid )->{data} } ];
+}
+
+sub test_save_aggregate_redelivered {
+    my ($provider) = @_;
+    my @records = ( [ '192.0.2.9', 'one.example' ], [ '192.0.2.9', 'two.example' ] );
+
+    my $rid = $sql->save_aggregate( received_aggregate( "redelivered-$provider", @records ) );
+    is_deeply( stored_rows($rid), [ 'one.example', 'two.example' ],
+        "save_aggregate, records sharing an IP and count are all stored ($provider)" );
+
+    is( $sql->save_aggregate( received_aggregate( "redelivered-$provider", @records ) ),
+        $rid, "save_aggregate, a redelivered report keeps its id ($provider)" );
+    is_deeply( stored_rows($rid), [ 'one.example', 'two.example' ],
+        "save_aggregate, a redelivered report adds no records ($provider)" );
+}
+
+sub test_save_aggregate_is_atomic {
+    my ($provider) = @_;
+    my $before = scalar @{ $sql->get_report->{data} };
+
+    dies_ok {
+        $sql->save_aggregate(
+            received_aggregate( "atomic-$provider",
+                [ '192.0.2.10', 'one.example' ], [ 'not-an-ip', 'two.example' ] )
+        );
+    } "save_aggregate, a bad record fails the save ($provider)";
+    is( scalar @{ $sql->get_report->{data} }, $before,
+        "save_aggregate, a failed save leaves no report behind ($provider)" );
 }
 
 sub test_aggregates {
@@ -719,6 +781,13 @@ sub test_get_report_domains {
     ok( $agg, 'get_report_domains, includes agg.example.com' );
     cmp_ok( $agg->{reports}, '>=', 1, 'get_report_domains, report count' );
     cmp_ok( $agg->{first_seen}, '>', 0, 'get_report_domains, first_seen' );
+}
+
+# rows left by an earlier run collide with the ones these tests insert
+sub empty_tables {
+    $sql->dbix->dbh->do("DELETE FROM $_")
+        for qw/ report_record_spf report_record_dkim report_record_reason
+        report_error report_policy_published report_record report author domain /;
 }
 
 sub test_cleanup {
