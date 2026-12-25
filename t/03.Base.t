@@ -216,9 +216,12 @@ sub __get_config_etc_mail {
 sub __get_config_fallback_warns {
     my @warns;
     local $SIG{__WARN__} = sub { push @warns, @_ };
-    $mod->new->get_config('mail-dmarc.ini');
-    ok( ( grep {/using bundled defaults/} @warns ),
-        "get_config warns when falling back to bundled defaults" );
+    local $Mail::DMARC::Base::_warned_no_ini = 0;
+    $mod->new->get_config('mail-dmarc.ini') for 1 .. 2;
+    is( scalar( grep {/using bundled defaults/} @warns ),
+        1, "get_config warns once when falling back to bundled defaults" );
+    like( $warns[0], qr/\Ano mail-dmarc\.ini found; using bundled defaults at \S+ line \d+\.\n\z/,
+        'the warning is one line, ending with its location' );
 }
 
 sub __get_sharefile {
