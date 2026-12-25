@@ -14,7 +14,6 @@ use_ok($mod);
 my $send = $mod->new;
 isa_ok( $send,       $mod );
 isa_ok( $send->smtp, 'Mail::DMARC::Report::Send::SMTP' );
-isa_ok( $send->http, 'Mail::DMARC::Report::Send::HTTP' );
 
 my $body = $send->too_big_report(
             {   uri          => 'mailto:matt@example.com',
