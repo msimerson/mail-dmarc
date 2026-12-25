@@ -84,6 +84,7 @@ jobs:
       # fresh schema and one run. The stock DSNs have no host, which keeps the
       # steps above from reaching these services.
       - name: Test PostgreSQL
+        id: pg
         shell: bash
         env:
           PGHOST: postgres
@@ -97,6 +98,7 @@ jobs:
       # DBD::mysql 5 builds only against MySQL 8 client libraries, and the
       # perl image has MariaDB's
       - name: Test MySQL
+        if: success() || steps.pg.conclusion == 'failure'
         shell: bash
         run: |
           cpanm --notest 'DBD::mysql~<5'
