@@ -220,6 +220,8 @@ sub __get_config_fallback_warns {
     $mod->new->get_config('mail-dmarc.ini') for 1 .. 2;
     is( scalar( grep {/using bundled defaults/} @warns ),
         1, "get_config warns once when falling back to bundled defaults" );
+    like( $warns[0], qr/\Ano mail-dmarc\.ini found; using bundled defaults at \S+ line \d+\.\n\z/,
+        'the warning is one line, ending with its location' );
 }
 
 sub __get_sharefile {
