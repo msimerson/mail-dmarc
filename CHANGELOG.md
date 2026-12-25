@@ -1,6 +1,6 @@
 ### Unreleased
 
-- chore(sender): drop http(s) rua delivery, send to mailto only
+- chore(sender): drop http(s) rua delivery
 
 ### 2.20261213
 
