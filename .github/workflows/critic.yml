@@ -27,9 +27,28 @@ jobs:
         with:
           fetch-depth: 1
 
+      - name: Name the module cache for this month
+        id: month
+        run: echo "month=$(date +%Y-%m)" >> "$GITHUB_OUTPUT"
+
+      # A new key each month, so the modules' new releases still get tested
+      - name: Cache Perl modules
+        id: modules
+        uses: actions/cache@v6
+        with:
+          path: ~/perl5
+          key: ${{ github.workflow }}-perl${{ matrix.perl-version }}-${{ steps.month.outputs.month }}-${{ hashFiles('.github/workflows/critic.yml') }}
+          restore-keys: ${{ github.workflow }}-perl${{ matrix.perl-version }}-${{ steps.month.outputs.month }}-
+
+      - name: Use the cached modules
+        run: |
+          echo "PERL5LIB=$HOME/perl5/lib/perl5" >> "$GITHUB_ENV"
+          echo "$HOME/perl5/bin" >> "$GITHUB_PATH"
+
       - name: Install Perl Modules
+        if: steps.modules.outputs.cache-hit != 'true'
         run: >-
-          cpanm --notest
+          cpanm --notest -L "$HOME/perl5"
           Test::More
           Test::Perl::Critic
 

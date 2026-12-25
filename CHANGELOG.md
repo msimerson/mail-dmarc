@@ -1,5 +1,6 @@
 ### Unreleased
 
+- ci: cache the installed Perl modules, refreshed monthly
 - test(sql): test MySQL and PostgreSQL only on request, in a test db
 - test: give each test file its own database, so prove -j works
 - test(validate): t/30 runs the real DNS lookups against a mock zone
