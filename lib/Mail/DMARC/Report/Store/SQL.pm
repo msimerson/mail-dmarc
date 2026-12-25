@@ -81,11 +81,30 @@ sub save_aggregate( $self, $agg ) {
             }
 
             foreach my $rec ( @{ $agg->record } ) {
-                $self->insert_agg_record( $rid, $rec );
+                $self->_insert_record_or_skip( $rid, $rec );
             }
             return $rid;
         }
     );
+}
+
+# A record the database refuses, such as an overlong DKIM selector, costs that
+# record and not the report. The savepoint undoes its partial rows, and also
+# clears PostgreSQL's aborted state so the rest of the report can be stored.
+sub _insert_record_or_skip( $self, $rid, $rec ) {
+    my $dbh = $self->dbix->dbh;
+    $dbh->do('SAVEPOINT mail_dmarc_record');
+    try {
+        $self->insert_agg_record( $rid, $rec );
+        $dbh->do('RELEASE SAVEPOINT mail_dmarc_record');
+    }
+    catch ($e) {
+        $dbh->do('ROLLBACK TO SAVEPOINT mail_dmarc_record');
+        $dbh->do('RELEASE SAVEPOINT mail_dmarc_record');
+        my $ip = $rec->row->source_ip // '';
+        carp "skipped a record from $ip in report $rid: $e";
+    }
+    return;
 }
 
 # A report is saved or deleted whole, so a failure partway leaves no fragment

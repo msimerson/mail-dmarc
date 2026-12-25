@@ -2,6 +2,7 @@
 
 - fix(store): store a redelivered report once, not once per delivery
 - fix(store): save and delete each report in one transaction
+- fix(store): skip, with a warning, a record the database refuses
 - fix(store): delete a report of any size, not past the bind limit
 - fix(store): a failed query croaks with the database error, no warning
 - test(sql): t/12 empties its tables first, and skips with skip()

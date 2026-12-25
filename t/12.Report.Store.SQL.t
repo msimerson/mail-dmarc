@@ -119,7 +119,7 @@ while ( my $file = readdir( $dir ) ) {
 
     test_aggregates();
     test_save_aggregate_redelivered($provider);
-    test_save_aggregate_is_atomic($provider);
+    test_save_aggregate_skips_bad_record($provider);
     test_delete_large_report($provider);
     test_sqlite_ip_blob();
     test_policy_published_rfc9990();
@@ -206,6 +206,39 @@ sub test_save_aggregate_redelivered {
     isnt( $other, $rid, "save_aggregate, a report reusing the ID for other dates is its own ($provider)" );
     is_deeply( stored_rows($other), [ 'one.example', 'two.example' ],
         "save_aggregate, and its records are stored ($provider)" );
+}
+
+# one bind parameter per record would pass SQLite's limit of 32766
+sub test_delete_large_report {
+    my ($provider) = @_;
+    return if $provider ne 'SQLite';
+
+    my $rid = $sql->save_aggregate( received_aggregate( 'large', [ '192.0.2.11', 'one.example' ] ) );
+    my $dbh = $sql->dbix->dbh;
+    $dbh->do( 'WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i < 40000)
+        INSERT INTO report_record (report_id, source_ip, count, header_from_did, disposition, dkim, spf)
+        SELECT ?, CAST(X\'C000020B\' AS BLOB), i, (SELECT MIN(id) FROM domain), \'none\', \'pass\', \'pass\' FROM n',
+        undef, $rid );
+    cmp_ok( scalar @{ $sql->query( 'SELECT id FROM report_record WHERE report_id=?', [$rid] ) },
+        '>', 40000, 'delete_report, a report with 40001 records' );
+
+    ok( $sql->delete_report($rid), 'delete_report, deletes it' );
+    is( scalar @{ $sql->query( 'SELECT id FROM report_record WHERE report_id=?', [$rid] ) },
+        0, 'delete_report, and every record' );
+}
+
+sub test_save_aggregate_skips_bad_record {
+    my ($provider) = @_;
+    my $rid;
+    stderr_like {
+        $rid = $sql->save_aggregate(
+            received_aggregate( "bad-record-$provider",
+                [ 'not-an-ip', 'one.example' ], [ '192.0.2.10', 'two.example' ] )
+        );
+    } qr/skipped a record from not-an-ip in report \d+/,
+        "save_aggregate, warns of a record it cannot store ($provider)";
+    is_deeply( stored_rows($rid), ['two.example'],
+        "save_aggregate, stores the report's other records ($provider)" );
 }
 
 # one bind parameter per record would pass SQLite's limit of 32766
