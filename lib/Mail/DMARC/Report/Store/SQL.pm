@@ -92,19 +92,37 @@ sub save_aggregate( $self, $agg ) {
 # record and not the report. The savepoint undoes its partial rows, and also
 # clears PostgreSQL's aborted state so the rest of the report can be stored.
 sub _insert_record_or_skip( $self, $rid, $rec ) {
-    my $dbh = $self->dbix->dbh;
-    $dbh->do('SAVEPOINT mail_dmarc_record');
+    $self->_savepoint('savepoint');
     try {
         $self->insert_agg_record( $rid, $rec );
-        $dbh->do('RELEASE SAVEPOINT mail_dmarc_record');
+        $self->_savepoint('release');
     }
     catch ($e) {
-        $dbh->do('ROLLBACK TO SAVEPOINT mail_dmarc_record');
-        $dbh->do('RELEASE SAVEPOINT mail_dmarc_record');
+        $self->_savepoint('rollback_to');
+        $self->_savepoint('release');
         my $ip = $rec->row->source_ip // '';
         carp "skipped a record from $ip in report $rid: $e";
     }
     return;
+}
+
+my %SAVEPOINT_SQL = (
+    savepoint   => 'SAVEPOINT',
+    rollback_to => 'ROLLBACK TO SAVEPOINT',
+    release     => 'RELEASE SAVEPOINT',
+);
+
+# When DBD::Pg frees a statement in a failed transaction, it rolls the whole
+# transaction back unless it holds a savepoint, and it only knows of those
+# made through its pg_savepoint
+sub _savepoint( $self, $action ) {
+    my $dbh  = $self->dbix->dbh;
+    my $name = 'mail_dmarc_record';
+    if ( $self->grammar->language eq 'postgresql' ) {
+        my $method = "pg_$action";
+        return $dbh->$method($name);
+    }
+    return $dbh->do("$SAVEPOINT_SQL{$action} $name");
 }
 
 # A report is saved or deleted whole, so a failure partway leaves no fragment
