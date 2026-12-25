@@ -1,5 +1,7 @@
 ### Unreleased
 
+- ci: install modules with the cpanm in the perl image
+
 ### 2.20261225
 
 - fix(base): warn once per process when mail-dmarc.ini is not found
