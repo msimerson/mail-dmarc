@@ -4,7 +4,6 @@ use feature 'try';
 no warnings 'experimental::try';  ## no critic (ProhibitNoWarnings)
 
 use Data::Dumper;
-use Net::DNS::Resolver::Mock;
 use Test::More;
 use Test::Exception;
 use Test::Output;
@@ -14,9 +13,11 @@ use Test::File::ShareDir
   -share => { -dist => { 'Mail-DMARC' => 'share' } };
 
 use lib 'lib';
+use lib 't/lib';
+use Mail::DMARC::Test::Resolver;
 use_ok('Mail::DMARC::PurePerl');
 
-my $resolver = new Net::DNS::Resolver::Mock();
+my $resolver = Mail::DMARC::Test::Resolver->new();
 $resolver->zonefile_parse(join("\n",
 '_dmarc.mail-dmarc.tnpi.net.                        600 TXT "v=DMARC1; p=reject; rua=mailto:invalid@theartfarm.com; ruf=mailto:invalid@theartfarm.com; pct=90"',
 '_dmarc.tnpi.net.                                   600 TXT "v=DMARC1; p=reject; rua=mailto:dmarc-feedback@theartfarm.com; ruf=mailto:dmarc-feedback@theartfarm.com; pct=100"    ',
@@ -662,13 +663,9 @@ sub test_validate_psd_y {
 }
 
 sub test_validate_rfc9989 {
-    {
-        no warnings 'redefine';
-        local *Mail::DMARC::PurePerl::_author_domain_exists = sub { 0 };
-        _run_np_subtests(
-            [ 'ghost.nppsd.dmarctest.net', 'reject', 'np on PSD: non-existent registered domain' ],
-        );
-    }
+    _run_np_subtests(
+        [ 'ghost.nppsd.dmarctest.net', 'reject', 'np on PSD: non-existent registered domain' ],
+    );
 
     $dmarc = Mail::DMARC::PurePerl->new( sample_dmarc( header_from => 'badp.dmarctest.net' ) );
     $dmarc->set_resolver($resolver);
@@ -790,34 +787,18 @@ sub _run_np_subtests {
 }
 
 sub test_validate_np_tag {
-    # Tests that use the real _author_domain_exists: the mock resolver returns
-    # NOERROR/NODATA for names in the zone that lack the queried record type, which
-    # is enough to exercise the NODATA-handling fix.
     _run_np_subtests(
-        # existing subdomain (has MX in mock): p=none applies
-        [ 'real.np.dmarctest.net',    'none', 'np tag: existing subdomain uses p=none' ],
-        # TXT-only subdomain: NOERROR/NODATA for A/AAAA/MX/NS → name exists → np= must NOT apply
-        [ 'txtonly.np.dmarctest.net', 'none', 'np tag: TXT-only subdomain treated as existing (p=none, not np=reject)' ],
+        [ 'real.np.dmarctest.net',        'none',       'np tag: existing subdomain uses p=none' ],
+        # NOERROR/NODATA for A/AAAA/MX/NS: the name exists, so np= must not apply
+        [ 'txtonly.np.dmarctest.net',     'none',       'np tag: TXT-only subdomain treated as existing (p=none, not np=reject)' ],
+        [ 'ghost.np.dmarctest.net',       'reject',     'np tag: non-existent subdomain uses np=reject' ],
+        [ 'ghost.npnosp.dmarctest.net',   'quarantine', 'np absent: NXDOMAIN subdomain uses sp=quarantine' ],
+        [ 'ghost.npnone.dmarctest.net',   'none',       'np=none: NXDOMAIN subdomain disposition is none' ],
+        [ 'ghost.npttest2.dmarctest.net', 'quarantine', 'np+t=y: NXDOMAIN subdomain reject downgraded by t=y' ],
     );
-
-    # Ghost-subdomain tests: Net::DNS::Resolver::Mock returns NOERROR/NODATA for
-    # unknown names, whereas real DNS returns NXDOMAIN.
-    {
-        no warnings 'redefine';
-        local *Mail::DMARC::PurePerl::_author_domain_exists = sub { 0 };
-        _run_np_subtests(
-            [ 'ghost.np.dmarctest.net',       'reject',     'np tag: non-existent subdomain uses np=reject' ],
-            [ 'ghost.npnosp.dmarctest.net',   'quarantine', 'np absent: NXDOMAIN subdomain uses sp=quarantine' ],
-            [ 'ghost.npnone.dmarctest.net',   'none',       'np=none: NXDOMAIN subdomain disposition is none' ],
-            [ 'ghost.npttest2.dmarctest.net', 'quarantine', 'np+t=y: NXDOMAIN subdomain reject downgraded by t=y' ],
-        );
-    }
 }
 
 sub test_exists_in_dns {
-    # RFC 9989 3.2.13 makes NXDOMAIN the only signal for non-existence, and
-    # Net::DNS::Resolver::Mock always answers NOERROR, so every name reachable
-    # through the mock resolver exists.
     my %exists = (
         'tnpi.net'                 => 1,
         'fake.mail-dmarc.tnpi.net' => 1,    # organizational name exists
@@ -833,10 +814,6 @@ sub test_exists_in_dns {
         is( $r ? 1 : 0, $exists{$dom}, "exists_in_dns, $dom" );
     }
 
-    # The mock resolver cannot synthesize NXDOMAIN, so drive the non-existent
-    # case through _dns_name_exists directly.
-    no warnings 'redefine';    ## no critic (ProhibitNoWarnings)
-    local *Mail::DMARC::PurePerl::_dns_name_exists = sub { 0 };
     my $gone = 'no-such-made-up-name-should-exist.com.uk.nonsense';
     $dmarc->init;
     ok( !$dmarc->exists_in_dns($gone), "exists_in_dns, $gone" );
