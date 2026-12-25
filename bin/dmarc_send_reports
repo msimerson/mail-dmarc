@@ -1,9 +1,13 @@
 #!/usr/bin/perl
 use strict;
 use warnings;
+use Getopt::Long;
 use Mail::DMARC::Report::Sender;
-my $sender = Mail::DMARC::Report::Sender->new;
-$sender->run;
+
+GetOptions( \my %opt, 'verbose+', 'delay=i', 'batch=i', 'timeout=i', 'syslog+' )
+    or die "usage: $0 [--verbose] [--delay secs] [--batch n] [--timeout secs] [--syslog]\n";
+
+Mail::DMARC::Report::Sender->new( \%opt )->run;
 
 __END__
 

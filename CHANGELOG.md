@@ -1,5 +1,10 @@
 ### Unreleased
 
+- fix: print the PSL path, MX lookups and subjects only when verbose
+- fix(validate): warn when auto_save fails, not drop it silently
+- fix(base): has_dns_rr no longer dies on types like CNAME
+- fix(sender): name the error when Mail::DKIM won't load
+- refactor(sender): parse options in dmarc_send_reports, not in run()
 - fix(store): sort the report list on PostgreSQL
 - refactor(store): write the SQL once, in a grammar base class
 - fix(store): store a redelivered report once, not once per delivery

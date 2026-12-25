@@ -8,6 +8,7 @@ use Data::Dumper;
 use File::Path qw(make_path);
 use File::Temp qw(tempdir);
 use Net::DNS::Resolver::Mock;
+use Test::Output;
 use Test::More;
 use Test::Exception;
 
@@ -37,6 +38,8 @@ $base->set_resolver($resolver);
 __any_inet_to();
 __is_public_suffix();
 __has_dns_rr();
+__has_dns_rr_any_type();
+__find_psl_file_is_quiet();
 __is_valid_ip();
 __is_valid_domain();
 __to_ascii_domain();
@@ -147,6 +150,21 @@ sub __has_dns_rr {
         next if !$r && $tests{$dom};
         ok( $r >= $tests{$dom}, "has_dns_rr, $dom" );
     }
+}
+
+sub __has_dns_rr_any_type {
+    my $res = Net::DNS::Resolver::Mock->new;
+    $res->zonefile_parse("alias.example. 3600 IN CNAME target.example.\n");
+    my $b = $mod->new;
+    $b->set_resolver($res);
+    is_deeply( [ $b->has_dns_rr( 'CNAME', 'alias.example' ) ], ['target.example.'],
+        'has_dns_rr, a type without its own accessor' );
+}
+
+sub __find_psl_file_is_quiet {
+    my $b = $mod->new;
+    $b->config('t/mail-dmarc.ini');
+    stdout_is { $b->find_psl_file } '', 'find_psl_file, prints nothing unless verbose';
 }
 
 sub __is_public_suffix {

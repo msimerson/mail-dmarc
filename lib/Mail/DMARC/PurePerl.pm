@@ -68,7 +68,8 @@ sub validate( $self, $policy = undef ) {
     my $aligned = $self->is_aligned();    # 11.2.5. identifier alignment checks
 
     if ( $self->config->{report_store}{auto_save} ) {
-        try { $self->save_aggregate(); } catch ($e) { };
+        try { $self->save_aggregate(); }
+        catch ($e) { carp "auto_save failed: $e" };
     }
 
     return $self->result if $aligned;
