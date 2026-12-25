@@ -120,20 +120,12 @@ sub from_file( $self, $file = undef ) {
 
     my $contents = $self->slurp($file);
 
-    # Detect gzip by magic bytes \x1f\x8b
-    if ( substr( $contents, 0, 2 ) eq "\x1f\x8b" ) {
-        my $xml;
-        IO::Uncompress::Gunzip::gunzip( \$contents, \$xml )
-            or croak "gunzip failed: $IO::Uncompress::Gunzip::GunzipError";
-        $self->_init_for_file($file);
-        return $self->handle_body($xml) ? 'aggregate' : undef;
-    }
-
-    # Detect zip by magic bytes PK\x03\x04
-    if ( substr( $contents, 0, 4 ) eq "PK\x03\x04" ) {
-        my $xml;
-        IO::Uncompress::Unzip::unzip( \$contents, \$xml )
-            or croak "unzip failed: $IO::Uncompress::Unzip::UnzipError";
+    my $format
+        = substr( $contents, 0, 2 ) eq "\x1f\x8b"   ? 'gz'
+        : substr( $contents, 0, 4 ) eq "PK\x03\x04" ? 'zip'
+        :                                           undef;
+    if ($format) {
+        my $xml = $self->inflate( $format, \$contents );
         $self->_init_for_file($file);
         return $self->handle_body($xml) ? 'aggregate' : undef;
     }
@@ -261,18 +253,43 @@ sub _attachment_format( $c_type, $filename ) {
     return;
 }
 
+my %INFLATER = (
+    gz  => [ 'IO::Uncompress::Gunzip', \$IO::Uncompress::Gunzip::GunzipError ],
+    zip => [ 'IO::Uncompress::Unzip',  \$IO::Uncompress::Unzip::UnzipError ],
+);
+my $INFLATE_BLOCK           = 64 * 1024;
+my $MAX_REPORT_SIZE_DEFAULT = 50 * 1024 * 1024;
+
+sub max_report_size($self) {
+    my $max = $self->config->{report_store}{max_report_size};
+    return defined $max && $max =~ /\A[1-9][0-9]*\z/ ? $max : $MAX_REPORT_SIZE_DEFAULT;
+}
+
+# Inflate in bounded reads so a decompression bomb (CWE-409) is refused
+# before its output is held in memory.
+sub inflate( $self, $format, $compressed_ref ) {
+    my ( $class, $error_ref )
+        = @{ $INFLATER{$format} or croak "unknown format: $format" };
+    my $z = $class->new($compressed_ref)
+        or croak "$format decompress failed: $$error_ref";
+    my $max = $self->max_report_size;
+
+    my $out = '';
+    while ( my $status = $z->read( $out, $INFLATE_BLOCK, length $out ) ) {
+        croak "$format decompress failed: " . $z->error if $status < 0;
+        croak "decompressed report exceeds max_report_size of $max bytes"
+            if length $out > $max;
+    }
+    $z->close;
+    return $out;
+}
+
 sub _receive_attachment( $self, $part, $filename, $format ) {
-    my %inflate = (
-        gz  => \&IO::Uncompress::Gunzip::gunzip,
-        zip => \&IO::Uncompress::Unzip::unzip,
-    );
     my $received = 0;
     try {
         $self->get_submitter_from_filename($filename);
         my $xml = $part->body;
-        if ( $inflate{$format} ) {
-            $inflate{$format}->( \$part->body, \$xml ) or croak "unable to decompress";
-        }
+        $xml = $self->inflate( $format, \$xml ) if $INFLATER{$format};
         $self->handle_body($xml);
         $received = 1;
     }
@@ -550,6 +567,17 @@ Parsing of the Subject and MIME metadata is necessary because the 2013 draft DMA
 The Subject is tried first, then an attachment or file name of the form C<receiver!policy-domain!begin!end[!unique-id].ext>. A name of any other form is ignored, and the domain of the reporter's C<report_metadata/email> is used instead.
 
 To extract messages from the message body, the MIME attachments are decompressed and passed to L<handle_body>.
+
+=head2 inflate
+
+Decompresses a gzip (C<gz>) or zip (C<zip>) report, given a reference to its
+bytes, and returns the XML. It croaks when the output would exceed
+L</max_report_size>, before the whole report is held in memory.
+
+=head2 max_report_size
+
+The largest decompressed report, in bytes, set by C<max_report_size> in the
+C<[report_store]> section of F<mail-dmarc.ini>. Defaults to 50MB.
 
 =head2 handle_body
 
