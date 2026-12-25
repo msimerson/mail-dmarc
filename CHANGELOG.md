@@ -1,5 +1,6 @@
 ### Unreleased
 
+- feat(sender): mark report emails Auto-Submitted: auto-generated
 - ci: install modules with the cpanm in the perl image
 - ci: test the PostgreSQL and MySQL stores
 - chore(release): publish the GitHub release after the CPAN upload

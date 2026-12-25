@@ -120,7 +120,10 @@ sub test_get_filename {
 sub test_assemble_message {
     my $mess = $smtp->assemble_message_object( \$agg, 'matt@example.com', $zipped )->as_string;
     ok( $mess, "assemble_message_object" );
-    #warn print $mess;
+    like( $mess, qr/^Auto-Submitted: auto-generated\r?$/m, 'report is marked auto-generated' );
+
+    my $notice = $smtp->assemble_too_big_message_object( 'matt@example.com', 'too big' )->as_string;
+    like( $notice, qr/^Auto-Submitted: auto-generated\r?$/m, 'too big notice is marked auto-generated' );
 }
 
 sub test_get_smtp_hosts {
