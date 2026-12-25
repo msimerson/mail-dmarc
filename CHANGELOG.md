@@ -1,5 +1,9 @@
 ### Unreleased
 
+- fix(store): sort reports by end on PostgreSQL
+- fix(store): query() returns an array ref in list context too
+- fix(store): fail the report on a lock or timeout, not drop a record
+- fix(store): add new domains and authors before the save's transaction
 - ci: cache the installed Perl modules, refreshed monthly
 - test(validate): t/04 tests non-existent domains with real NXDOMAIN
 - test(sql): test MySQL and PostgreSQL only on request, in a test db

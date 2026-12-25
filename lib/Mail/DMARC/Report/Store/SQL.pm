@@ -65,6 +65,7 @@ sub save_aggregate( $self, $agg ) {
         croak "meta field $f required" if !$agg->metadata->$f;
     }
 
+    local $self->{_resolved} = $self->_resolve_ids($agg);
     return $self->in_transaction(
         sub {
             my ( $rid, $stored ) = $self->_report_id($agg);
@@ -88,6 +89,30 @@ sub save_aggregate( $self, $agg ) {
     );
 }
 
+# Found or created before the save's transaction. Inside it, a second process
+# adding the same new domain would wait for this one, then fail on the unique
+# key. A save that later fails leaves its new domains behind, which is harmless.
+sub _resolve_ids( $self, $agg ) {
+    my @domains = $agg->policy_published->domain;
+    foreach my $rec ( @{ $agg->record || [] } ) {
+        push @domains, grep {$_} map { $rec->identifiers->$_ } qw/ header_from envelope_to envelope_from /;
+        push @domains, map { $_->{domain} // () } @{ $rec->auth_results->spf  || [] },
+            grep {$_} @{ $rec->auth_results->dkim || [] };
+    }
+    my %domain_id = map { $_ => $self->get_domain_id($_) } grep {$_} @domains;
+    return { author_id => $self->get_author_id( $agg->metadata ), domain_id => \%domain_id };
+}
+
+# Locks, deadlocks, timeouts and lost connections, in the words of MySQL,
+# PostgreSQL and SQLite. These say nothing about the record, so the report
+# fails whole and its redelivery can store it.
+my $TRANSIENT_DB_ERROR = qr/
+      Lock\ wait\ timeout | Deadlock\ found | server\ has\ gone\ away | Lost\ connection
+    | deadlock\ detected | could\ not\ serialize | could\ not\ obtain\ lock
+    | canceling\ statement | terminating\ connection | server\ closed\ the\ connection
+    | database\ (?:table\ )?is\ locked
+/x;
+
 # A record the database refuses, such as an overlong DKIM selector, costs that
 # record and not the report. The savepoint undoes its partial rows, and also
 # clears PostgreSQL's aborted state so the rest of the report can be stored.
@@ -98,6 +123,7 @@ sub _insert_record_or_skip( $self, $rid, $rec ) {
         $self->_savepoint('release');
     }
     catch ($e) {
+        die $e if $e =~ $TRANSIENT_DB_ERROR;    ## no critic (Carp)
         $self->_savepoint('rollback_to');
         $self->_savepoint('release');
         my $ip = $rec->row->source_ip // '';
@@ -267,6 +293,8 @@ sub delete_report( $self, $report_id = undef ) {
 
 sub get_domain_id( $self, $domain ) {
     croak "missing domain calling " . ( caller(0) )[3] if !$domain;
+    my $resolved = $self->{_resolved};
+    return $resolved->{domain_id}{$domain} if $resolved && $resolved->{domain_id}{$domain};
     my $r = $self->query( $self->grammar->select_domain_id, [$domain] );
     if ( $r && @$r ) {
         return $r->[0]{id};
@@ -276,6 +304,7 @@ sub get_domain_id( $self, $domain ) {
 
 sub get_author_id( $self, $meta ) {
     croak "missing author name" if !$meta->org_name;
+    return $self->{_resolved}{author_id} if $self->{_resolved};
     my $r = $self->query( $self->grammar->select_author_id, [ $meta->org_name ] );
     if ( $r && @$r ) {
         return $r->[0]{id};
@@ -855,7 +884,7 @@ sub query( $self, $query, $params = undef, @extra ) {
     return $self->_last_insert_id($query) if $query =~ /^INSERT/ix;
     return 1 if $query =~ /^UPDATE/ix;
     return $result->rows if $query =~ /^(?:DELETE|TRUNCATE)/ix;
-    return $result->hashes;
+    return scalar $result->hashes;
 }
 
 # If the table has no autoincrement field, last_insert_id is zero

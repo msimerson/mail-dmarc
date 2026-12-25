@@ -128,6 +128,9 @@ while ( my $file = readdir( $dir ) ) {
     test_aggregates();
     test_save_aggregate_redelivered($provider);
     test_save_aggregate_skips_bad_record($provider);
+    test_save_aggregate_fails_on_transient_error($provider);
+    test_save_aggregate_resolves_ids_first($provider);
+    test_retrieve_sorted_by_end($provider);
     test_delete_large_report($provider);
     test_sqlite_ip_blob();
     test_policy_published_rfc9990();
@@ -189,6 +192,55 @@ sub received_aggregate {
         $agg->record($rec);
     }
     return $agg;
+}
+
+sub reports_stored {
+    return $sql->query('SELECT COUNT(*) AS n FROM report')->[0]{n};
+}
+
+sub test_save_aggregate_fails_on_transient_error {
+    my ($provider) = @_;
+    my $before = reports_stored();
+    {
+        no warnings 'redefine';
+        local *Mail::DMARC::Report::Store::SQL::insert_agg_record = sub {
+            die "DBD::mysql::st execute failed: Lock wait timeout exceeded; try restarting transaction\n";
+        };
+        throws_ok {
+            $sql->save_aggregate(
+                received_aggregate( "transient-$provider", [ '192.0.2.10', 'one.example' ] ) );
+        } qr/Lock wait timeout/, "save_aggregate, a lock timeout fails the report ($provider)";
+    }
+    is( reports_stored(), $before, "save_aggregate, and stores none of it ($provider)" );
+}
+
+# Concurrent saves of the same new domain collide if its INSERT waits inside
+# a transaction, so none may run in one.
+sub test_save_aggregate_resolves_ids_first {
+    my ($provider) = @_;
+    my @in_transaction;
+    my $query = \&Mail::DMARC::Report::Store::SQL::query;
+    {
+        no warnings 'redefine';
+        local *Mail::DMARC::Report::Store::SQL::query = sub {
+            my ( $self, $statement ) = @_;
+            push @in_transaction, $statement
+                if $statement =~ /^INSERT INTO "?(?:domain|author)\b/ && !$self->dbix->dbh->{AutoCommit};
+            return $query->(@_);
+        };
+        $sql->save_aggregate( received_aggregate( "new-domain-$provider",
+            [ '192.0.2.12', "new-$provider.example" ] ) );
+    }
+    is_deeply( \@in_transaction, [],
+        "save_aggregate, adds new domains and authors before its transaction ($provider)" );
+}
+
+sub test_retrieve_sorted_by_end {
+    my ($provider) = @_;
+    my $reports = $sql->retrieve( sort_by => 'end', sort_order => 'ASC' );
+    my @ends = map { $_->{end} } @$reports;
+    cmp_ok( scalar @ends, '>', 1, "retrieve, sort_by end, several reports ($provider)" );
+    is_deeply( \@ends, [ sort @ends ], "retrieve, sort_by end, in order ($provider)" );
 }
 
 sub stored_rows {
@@ -1203,7 +1255,9 @@ sub test_ip_store_and_fetch {
 }
 
 sub test_query {
-    ok( $sql->query('SELECT id FROM report'), "query" );
+    is( ref $sql->query('SELECT id FROM report'), 'ARRAY', 'query, a SELECT returns an array ref' );
+    my @in_list = $sql->query('SELECT id FROM report');
+    is( scalar @in_list, 1, 'query, the same array ref in list context' );
 }
 
 sub test_query_update {

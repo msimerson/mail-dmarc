@@ -80,6 +80,7 @@ sub insert_report($self) {
 }
 
 sub order_by( $self, $arg, $order ) {
+    $arg = $self->end_column if $arg eq 'end';
     return " ORDER BY $arg $order";
 }
 
