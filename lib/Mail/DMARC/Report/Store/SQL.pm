@@ -396,8 +396,8 @@ sub get_report( $self, @args ) {
     if ( $args{length} ) {
         my $start = $args{start} || 0;
         $start = 0 if $start < 0;
-        $query .= $self->grammar->limit_args(2);
-        push @params, $start, $args{length};
+        $query .= $self->grammar->limit_offset;
+        push @params, $args{length}, $start;
     }
 
     # warn "query: $query\n" . join(", ", @params) . "\n";
@@ -853,7 +853,7 @@ sub query( $self, $query, $params = undef, @extra ) {
     }
 
     return $self->_last_insert_id($query) if $query =~ /^INSERT/ix;
-    return 1 if $query =~ /^(?:REPLACE|UPDATE)/ix;
+    return 1 if $query =~ /^UPDATE/ix;
     return $result->rows if $query =~ /^(?:DELETE|TRUNCATE)/ix;
     return $result->hashes;
 }

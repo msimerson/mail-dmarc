@@ -89,7 +89,6 @@ while ( my $file = readdir( $dir ) ) {
     test_grammar_loaded( $provider );
     test_insert_error( $provider );
 
-    test_query_replace();
     test_query_update();
     test_query_delete();
     test_query();
@@ -111,6 +110,7 @@ while ( my $file = readdir( $dir ) ) {
     test_retrieve_todo();
     test_get_author_id(3);
     test_get_report();
+    test_get_report_sorted_and_paged($provider);
     test_get_row_reason();
     test_get_row_spf();
     test_get_row_dkim();
@@ -898,10 +898,8 @@ sub test_populate_agg_records {
 }
 
 sub test_populate_agg_metadata {
-    my $query = $sql->grammar->select_from( [ 'id AS rid', 'begin', 'end' ], 'report' );
-    $query .= $sql->grammar->and_arg( 'id' );
-
-    my $report = $sql->query( $query, [ $report_id ] )->[0];
+    my $report = $sql->query( 'SELECT r.id AS rid, r.begin, r.end FROM report r WHERE r.id=?',
+        [$report_id] )->[0];
 
     my $agg = Mail::DMARC::Report::Aggregate->new();
     ok( $sql->populate_agg_metadata( \$agg, \$report ), "populate_agg_metadata");
@@ -1033,6 +1031,18 @@ sub test_get_report {
     };
     $reports = $sql->get_report( length => 1, sort_dir => 'desc', sort_col => 'r.id' );
     ok( $reports->{data}, "get_report, multisearch");
+}
+
+sub test_get_report_sorted_and_paged {
+    my ($provider) = @_;
+    my @rids = sort { $b <=> $a } map { $_->{id} } @{ $sql->query('SELECT id FROM report') };
+    SKIP: {
+        skip "fewer than 3 reports", 2 if @rids < 3;
+        my $page = $sql->get_report( sort_col => 'r.id', sort_dir => 'desc', length => 2, start => 1 );
+        is_deeply( [ map { $_->{rid} } @{ $page->{data} } ], [ @rids[ 1, 2 ] ],
+            "get_report, sorted by r.id desc, second page of 2 ($provider)" );
+        is( $page->{recordsTotal}, scalar @rids, "get_report, counts every report ($provider)" );
+    }
 }
 
 sub test_get_author_id {
@@ -1168,7 +1178,7 @@ sub test_ip_store_and_fetch {
         ) or die "failed to insert?";
 
         my $rr_ref = $sql->query(
-            $sql->grammar->select_from( [ 'id', 'source_ip' ], 'report_record' ) . $sql->grammar->and_arg('id'),
+            'SELECT id, source_ip FROM report_record WHERE id=?',
             [ $r_id ]
         );
         ok( @$rr_ref, 'records_retrieved' );
@@ -1180,94 +1190,28 @@ sub test_ip_store_and_fetch {
             );
         }
 
-        $sql->query(
-            $sql->grammar->delete_from( 'report_record' ).$sql->grammar->and_arg( 'id' ),
-            [ $r_id ]
-        );
+        $sql->query( 'DELETE FROM report_record WHERE id=?', [$r_id] );
     }
 }
 
 sub test_query {
-    ok( $sql->query( $sql->grammar->select_from( [ 'id' ], 'report' ) ), "query" );
-}
-
-sub test_query_insert {
-    my $end       = time + 86400;
-    my $from_did  = $sql->query(
-        $sql->grammar->insert_domain, [ 'ignore.test.com' ]
-    );
-    my $author_id = $sql->query(
-        $sql->grammar->insert_into( 'author', [ 'org_name' ] ),
-        [ 'test' ]
-    );
-    my $rid = $sql->query(
-        $sql->grammar->insert_into( 'report', [ 'from_domain_id', 'begin', 'end', 'author_id' ] ),
-        [ $from_did, $begin, $end, $author_id ]
-    );
-    ok( $rid, "query_insert, report, $rid" );
-
-    ok( $sql->delete_report($rid), "delete_report, report, $rid");
-
-    # negative tests
-    dies_ok {
-        $sql->query(
-            $sql->grammar->insert_into( 'reporting', [ 'domain', 'begin', 'end' ] ),
-            [ $test_domain, $begin, $end ] );
-    } "query_insert, neg, bad table";
-
-    dies_ok {
-        $sql->query(
-            $sql->grammar->insert_into( 'report', [ 'domin', 'begin', 'end' ] ),
-            [ 'a' x 257, 'yellow', $end ]
-        );
-    } "query_insert, neg, bad column";
-}
-
-sub test_query_replace {
-    my $end   = time + 86400;
-
-    my $snafus = $sql->query(
-        $sql->grammar->select_from( [ 'id' ], 'report' ).$sql->grammar->and_arg('begin'),
-        [ $begin ]
-    );
-    foreach my $s (@$snafus) {
-        ok( $sql->query(
-                $sql->grammar->replace_into( 'report', [ 'id', 'domain', 'begin', 'end' ] ),
-                [ $s->{id}, $test_domain, $begin, $end ]
-            ),
-            "query_replace"
-        );
-    }
-
-    # negative
-    dies_ok {
-        $sql->query(
-            $sql->grammar->replace_into( 'rep0rt', [ 'id', 'domain', 'begin', 'end' ] ),
-            [ 1, 1, 1, 1 ]
-        );
-    } "replace, negative";
+    ok( $sql->query('SELECT id FROM report'), "query" );
 }
 
 sub test_query_update {
-    my $victims = $sql->query($sql->grammar->select_from( [ 'id' ], 'report' ).$sql->grammar->limit);
+    my $victims = $sql->query( 'SELECT id FROM report' . $sql->grammar->limit );
     foreach my $v (@$victims) {
-        my $r = $sql->query(
-            $sql->grammar->update( 'report', [ 'end' ] ).$sql->grammar->and_arg( 'id' ),
-            [ time, $v->{id} ] );
+        my $r = $sql->query( $sql->grammar->insert_error(0), [ time, $v->{id} ] );
         ok( $r, "query_update, $r" );
 
-        # negative test
-        dies_ok {
-            $sql->query(
-                $sql->grammar->update( 'report', [ 'ed' ] ).$sql->grammar->and_arg( 'id' ),
-                [ time, $v->{id} ] );
-        } "query_update, neg";
+        dies_ok { $sql->query( 'UPDATE report SET ed=? WHERE id=?', [ time, $v->{id} ] ) }
+            "query_update, neg";
     }
 }
 
 sub test_query_delete {
 
-    my $victims = $sql->query($sql->grammar->select_from( [ 'id' ], 'report' ).$sql->grammar->limit(1));
+    my $victims = $sql->query( 'SELECT id FROM report' . $sql->grammar->limit(1) );
     foreach my $v (@$victims) {
         # print "test_query_delete victim: $v->{id}\n";
         try {
@@ -1280,12 +1224,7 @@ sub test_query_delete {
     }
 
     # neg
-    dies_ok {
-        $sql->query(
-            $sql->grammar->delete_from( 'repor' ).$sql->grammar->and_arg( 'id' ),
-            [ 1 ]
-        );
-    } "delete, negative";
+    dies_ok { $sql->query( 'DELETE FROM repor WHERE id=?', [1] ) } "delete, negative";
 }
 
 sub test_query_any {

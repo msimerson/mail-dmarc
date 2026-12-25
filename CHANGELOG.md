@@ -1,5 +1,7 @@
 ### Unreleased
 
+- fix(store): sort the report list on PostgreSQL
+- refactor(store): write the SQL once, in a grammar base class
 - fix(store): store a redelivered report once, not once per delivery
 - fix(store): save and delete each report in one transaction
 - fix(store): skip, with a warning, a record the database refuses
