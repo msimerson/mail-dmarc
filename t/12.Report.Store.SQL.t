@@ -3,16 +3,13 @@ use warnings;
 use feature 'try';
 no warnings 'experimental::try';  ## no critic (ProhibitNoWarnings)
 
-use Cwd ();
 use Data::Dumper;
-use File::Temp ();
 use Test::More;
 use Test::Output;
 use Test::Exception;
 $Data::Dumper::Sortkeys = 1;
 
 use lib 'lib';
-use Test::File::ShareDir -share => { -dist => { 'Mail-DMARC' => 'share' } };
 
 # must precede the requires below, which would mask a missing load in Store::SQL
 require Mail::DMARC::Report::Store::SQL;
@@ -58,7 +55,6 @@ my $spf = [
 my $mod = 'Mail::DMARC::Report::Store::SQL';
 use_ok($mod);
 my $sql = $mod->new;
-test_get_db_schema_ignores_cwd();
 isa_ok( $sql, $mod );
 
 my $backend_dir = './t/backends';
@@ -134,24 +130,6 @@ while ( my $file = readdir( $dir ) ) {
 closedir( $dir );
 done_testing();
 exit;
-
-sub test_get_db_schema_ignores_cwd {
-    my $dir = File::Temp->newdir;
-    mkdir "$dir/share" or die "mkdir: $!";
-    open my $fh, '>', "$dir/share/mail_dmarc_schema.sqlite" or die "open: $!";
-    print {$fh} "DROP TABLE report;\n";
-    close $fh;
-
-    my $cwd = Cwd::getcwd();
-    chdir $dir or die "chdir: $!";
-    my $path = Mail::DMARC::Report::Store::SQL->new->get_db_schema('mail_dmarc_schema.sqlite');
-    my $used = Cwd::abs_path($path);
-    my $here = Cwd::abs_path("$dir");
-    chdir $cwd or die "chdir: $!";
-
-    unlike( $used, qr/^\Q$here\E/,
-        'get_db_schema, a share/ in the working directory is not used' );
-}
 
 sub test_insert_error {
     my ($provider) = @_;

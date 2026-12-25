@@ -196,8 +196,7 @@ sub find_psl_file($self) {
         return $file;
     }
 
-    # the list decides organizational domains, so not one from ./share
-    foreach my $path ( grep {m{^/}} $self->get_prefix($file) ) {
+    foreach my $path ( $self->get_prefix($file) ) {
         if ( -f $path && -r $path ) {
             print "using $path for Public Suffix List\n" if $self->verbose;
             return $path;
