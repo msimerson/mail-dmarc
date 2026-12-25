@@ -5,6 +5,8 @@ use Data::Dumper;
 use Net::DNS::Resolver::Mock;
 use Test::More;
 use Test::Output;
+use Cwd ();
+use File::Temp ();
 
 use Test::File::ShareDir
   -share => { -dist => { 'Mail-DMARC' => 'share' } };
@@ -222,6 +224,26 @@ my %assets = (
     '/dmarc/dmarc.css'   => qr{text/css},
     '/dmarc/js/app.js'   => qr{application/javascript},
 );
+
+{
+    my $dir = File::Temp->newdir;
+    mkdir "$dir/share";
+    mkdir "$dir/share/html";
+    open my $fh, '>', "$dir/share/html/index.html" or die "open: $!";
+    print {$fh} "planted in the working directory\n";
+    close $fh;
+
+    my $cwd    = Cwd::getcwd();
+    my $output = '';
+    chdir $dir or die "chdir: $!";
+    {
+        local *STDOUT;
+        open STDOUT, '>', \$output or die "cannot capture STDOUT: $!";
+        Mail::DMARC::HTTP::serve_file('/dmarc/index.html');
+    }
+    chdir $cwd or die "chdir: $!";
+    unlike( $output, qr/planted/, 'serve_file, a share/ in the working directory is not served' );
+}
 
 foreach my $path ( sort keys %assets ) {
     my $output = '';

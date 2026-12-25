@@ -40,6 +40,7 @@ __is_public_suffix();
 __has_dns_rr();
 __has_dns_rr_any_type();
 __find_psl_file_is_quiet();
+__find_psl_file_ignores_cwd();
 __is_valid_ip();
 __is_valid_domain();
 __to_ascii_domain();
@@ -165,6 +166,26 @@ sub __find_psl_file_is_quiet {
     my $b = $mod->new;
     $b->config('t/mail-dmarc.ini');
     stdout_is { $b->find_psl_file } '', 'find_psl_file, prints nothing unless verbose';
+}
+
+sub __find_psl_file_ignores_cwd {
+    my $b = $mod->new;
+    $b->config('t/mail-dmarc.ini');
+    my $dir = File::Temp->newdir;
+    mkdir "$dir/share" or die "mkdir: $!";
+    open my $fh, '>', "$dir/share/public_suffix_list" or die "open: $!";
+    print {$fh} "com\n";
+    close $fh;
+
+    my $cwd = Cwd::getcwd();
+    chdir $dir or die "chdir: $!";
+    my $path = $b->find_psl_file;
+    my $used = Cwd::abs_path($path);
+    my $here = Cwd::abs_path("$dir");
+    chdir $cwd or die "chdir: $!";
+
+    unlike( $used, qr/^\Q$here\E/,
+        'find_psl_file, a share/ in the working directory is not used' );
 }
 
 sub __is_public_suffix {

@@ -349,7 +349,14 @@ sub handle_body( $self, $body ) {
         $body =~ s/\s+xmlns="[^"]*"//g;
     }
 
-    my $dom  = XML::LibXML->load_xml( string => $body );
+    # Reports come from strangers, and older XML::LibXML loaded external DTDs
+    # and expanded entities by default, which reads local files into a report.
+    my $dom = XML::LibXML->load_xml(
+        string          => $body,
+        no_network      => 1,
+        load_ext_dtd    => 0,
+        expand_entities => 0,
+    );
     my $meta = $self->do_node_report_metadata( $dom->findnodes("/feedback/report_metadata") );
 
     # the reporter's own domain, when neither Subject nor filename named the receiver
