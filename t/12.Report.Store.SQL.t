@@ -74,6 +74,12 @@ while ( my $file = readdir( $dir ) ) {
     if ( ! $provider ) {
         next;
     }
+    # These tests empty every table they reach. A server's database must
+    # never be one of them, so only a run that asks for it gets past SQLite.
+    if ( $provider ne 'SQLite' && !$ENV{MAIL_DMARC_TEST_DB} ) {
+        SKIP: { skip "$provider: set MAIL_DMARC_TEST_DB=1 to test against dmarc_report_test", 1 }
+        next;
+    }
     eval "use DBD::$provider";
     if ($@) {
         SKIP: { skip "DBD::$provider not available", 1 }
