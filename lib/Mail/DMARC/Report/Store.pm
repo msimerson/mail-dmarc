@@ -1,5 +1,5 @@
 package Mail::DMARC::Report::Store;
-our $VERSION = '2.20261213';
+our $VERSION = '2.20261225';
 use strict;
 use warnings;
 use feature 'signatures';
@@ -60,7 +60,7 @@ Mail::DMARC::Report::Store - persistent storage broker for reports
 
 =head1 VERSION
 
-version 2.20261213
+version 2.20261225
 
 =head1 SYNOPSIS
 

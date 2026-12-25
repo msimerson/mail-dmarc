@@ -1,5 +1,5 @@
 package Mail::DMARC::Report::Aggregate::Record::Row;
-our $VERSION = '2.20261213';
+our $VERSION = '2.20261225';
 use strict;
 use warnings;
 use feature 'signatures';
@@ -56,7 +56,7 @@ Mail::DMARC::Report::Aggregate::Record::Row - row section of a DMARC aggregate r
 
 =head1 VERSION
 
-version 2.20261213
+version 2.20261225
 
 =head1 AUTHORS
 

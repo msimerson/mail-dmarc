@@ -5,7 +5,7 @@ use feature 'signatures';
 use feature 'try';
 no warnings 'experimental::try';    ## no critic (ProhibitNoWarnings)
 
-our $VERSION = '2.20261213';
+our $VERSION = '2.20261225';
 
 use Carp;
 use Data::Dumper;
@@ -526,7 +526,7 @@ Mail::DMARC::Report::Receive - process incoming DMARC reports
 
 =head1 VERSION
 
-version 2.20261213
+version 2.20261225
 
 =head1 DESCRIPTION
 
