@@ -22,6 +22,8 @@ my $resolver = new Net::DNS::Resolver::Mock();
 $resolver->zonefile_parse(join("\n",
 'fastmaildmarc.com.        600 MX  10 in1-smtp.messagingengine.com.',
 '_dmarc.fastmaildmarc.com. 600 TXT "v=DMARC1; p=reject; rua=mailto:rua@fastmaildmarc.com"',
+'httpsrua.dmarctest.net.         600 MX  10 mail.httpsrua.dmarctest.net.',
+'_dmarc.httpsrua.dmarctest.net.  600 TXT "v=DMARC1; p=reject; rua=https://httpsrua.dmarctest.net/dmarc,mailto:rua@httpsrua.dmarctest.net"',
 ''));
 
 # We test both method and object type callbacks
@@ -152,6 +154,8 @@ foreach my $callback_type ( qw{ method object fail fallback } ) {
 }
 
 sub queue_one_report {
+    my ($domain) = @_;
+    $domain //= 'fastmaildmarc.com';
     unlink 't/reports-test.sqlite' if -e 't/reports-test.sqlite';
 
     my $dmarc = Mail::DMARC::PurePerl->new;
@@ -160,8 +164,8 @@ sub queue_one_report {
     $dmarc->init();
     $dmarc->source_ip('66.128.51.165');
     $dmarc->envelope_to('fastmaildmarc.com');
-    $dmarc->envelope_from('fastmaildmarc.com');
-    $dmarc->header_from('fastmaildmarc.com');
+    $dmarc->envelope_from($domain);
+    $dmarc->header_from($domain);
     $dmarc->dkim( [ { domain => 'tnpi.net', selector => 'jan2015',
                 result => 'fail', human_result => 'fail (body has been altered)' } ] );
     $dmarc->spf( [ { domain => 'tnpi.net', scope => 'mfrom', result => 'pass' } ] );
@@ -196,6 +200,29 @@ EO_INI
     close $fh;
     return $ini;
 }
+
+subtest 'an https rua is skipped, its mailto sibling still delivered' => sub {
+    queue_one_report('httpsrua.dmarctest.net');
+
+    my $transport = Email::Sender::Transport::Test->new;
+    my $sender    = Mail::DMARC::Report::Sender->new;
+    $sender->{verbose} = 1;
+    $sender->set_transports_method( sub { return ($transport) } );
+
+    my $output = '';
+    {
+        local *STDOUT;
+        open STDOUT, '>', \$output or die "cannot capture STDOUT: $!";
+        $sender->run;
+    }
+
+    my @deliveries = $transport->deliveries;
+    is( scalar @deliveries, 1, 'one report is delivered' );
+    is( $deliveries[0]{envelope}{to}[0], 'rua@httpsrua.dmarctest.net', 'to the mailto rua' );
+    like( $output, qr{skipping https://httpsrua\.dmarctest\.net/dmarc: only mailto rua is supported},
+        'the https rua is logged as skipped' );
+    cmp_ok( reports_queued(), '==', 0, 'and the report is retired' );
+};
 
 subtest 'a 5xx on one rung does not stop the ladder' => sub {
     queue_one_report();

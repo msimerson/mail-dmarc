@@ -33,7 +33,6 @@ lib/Mail/DMARC/Report/Aggregate/Record/Row.pm
 lib/Mail/DMARC/Report/Aggregate/Record/Row/Policy_Evaluated.pm
 lib/Mail/DMARC/Report/Receive.pm
 lib/Mail/DMARC/Report/Send.pm
-lib/Mail/DMARC/Report/Send/HTTP.pm
 lib/Mail/DMARC/Report/Send/SMTP.pm
 lib/Mail/DMARC/Report/Sender.pm
 lib/Mail/DMARC/Report/Store.pm
@@ -95,7 +94,6 @@ t/17.Report.Aggregate.Schema.t
 t/20.Report.URI.t
 t/21.Report.Send.t
 t/22.Report.Send.SMTP.t
-t/23.Report.Send.HTTP.t
 t/25.Report.Receive.t
 t/26.Report.Sender.t
 t/27.Report.Sender.Smarthost.t

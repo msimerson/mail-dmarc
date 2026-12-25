@@ -1,6 +1,8 @@
 ### Unreleased
 
 - fix(base): warn once per process when mail-dmarc.ini is not found
+- chore(sender): drop http(s) rua delivery
+- fix(receive): cap decompressed report size (CWE-409)
 
 ### 2.20261213
 
