@@ -52,9 +52,28 @@ jobs:
         with:
           fetch-depth: 1
 
+      - name: Name the module cache for this month
+        id: month
+        run: echo "month=$(date +%Y-%m)" >> "$GITHUB_OUTPUT"
+
+      # A new key each month, so the modules' new releases still get tested
+      - name: Cache Perl modules
+        id: modules
+        uses: actions/cache@v6
+        with:
+          path: ~/perl5
+          key: ${{ github.workflow }}-perl${{ matrix.perl-version }}-${{ steps.month.outputs.month }}-${{ hashFiles('.github/workflows/ci.yml') }}
+          restore-keys: ${{ github.workflow }}-perl${{ matrix.perl-version }}-${{ steps.month.outputs.month }}-
+
+      - name: Use the cached modules
+        run: |
+          echo "PERL5LIB=$HOME/perl5/lib/perl5" >> "$GITHUB_ENV"
+          echo "$HOME/perl5/bin" >> "$GITHUB_PATH"
+
       - name: Install Perl Modules with cpanm
+        if: steps.modules.outputs.cache-hit != 'true'
         run: >-
-          cpanm --notest
+          cpanm --notest -L "$HOME/perl5"
           Config::Tiny
           File::ShareDir
           Net::DNS::Resolver
@@ -104,7 +123,7 @@ jobs:
         env:
           MAIL_DMARC_TEST_DB: 1
         run: |
-          cpanm --notest 'DBD::mysql~<5'
+          cpanm --notest -L "$HOME/perl5" 'DBD::mysql~<5'
           mysql --skip-ssl -h mysql -u root dmarc_report_test < share/mail_dmarc_schema.mysql
           mysql --skip-ssl -h mysql -u root dmarc_report_test < share/mail_dmarc_indexes.mysql
           sed -i 's/;port=3306/;host=mysql;port=3306/' \
