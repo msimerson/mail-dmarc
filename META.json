@@ -145,10 +145,6 @@
          "file" : "lib/Mail/DMARC/Report/Send.pm",
          "version" : "2.20261213"
       },
-      "Mail::DMARC::Report::Send::HTTP" : {
-         "file" : "lib/Mail/DMARC/Report/Send/HTTP.pm",
-         "version" : "2.20261213"
-      },
       "Mail::DMARC::Report::Send::SMTP" : {
          "file" : "lib/Mail/DMARC/Report/Send/SMTP.pm",
          "version" : "2.20261213"

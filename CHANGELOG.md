@@ -1,5 +1,7 @@
 ### Unreleased
 
+- chore(sender): drop http(s) rua delivery, send to mailto only
+
 ### 2.20261213
 
 - fix(dist): include t/fixtures in the CPAN release #326
