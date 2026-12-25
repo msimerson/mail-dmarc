@@ -1,6 +1,5 @@
 ### Unreleased
 
-- fix: never load schemas, viewer files or the PSL from ./share
 - fix(receive): never load external DTDs or entities from a report
 - fix: print the PSL path, MX lookups and subjects only when verbose
 - fix(validate): warn when auto_save fails, not drop it silently
