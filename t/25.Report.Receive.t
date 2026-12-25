@@ -7,6 +7,8 @@ use Test::Exception;
 use Email::MIME;
 use Email::Simple;
 use File::Temp ();
+use IO::Compress::Gzip ();
+use IO::Compress::Zip  ();
 
 # Receive builds its own Report, which reads the config from here rather than
 # from the receiver; without it reports land in the bundled default store.
@@ -38,6 +40,8 @@ test_from_file_gzip();
 test_from_file_zip();
 test_from_file_rfc9990_namespace();
 test_from_file_fo_zero();
+test_max_report_size();
+test_decompression_bomb();
 test_from_file_errors();
 test_from_mbox();
 test_dmarc_receive_mbox();
@@ -345,6 +349,82 @@ sub test_from_file_xml {
     is( $recv->from_file($file), 'aggregate', 'from_file with an RFC named XML file' );
     is( stored_reports($recv)->[0]{rows}[0]{envelope_to},
         'receiver.example', 'RFC named file, receiver from the filename' );
+}
+
+sub test_max_report_size {
+    my $recv = fresh_receiver();
+    is( $recv->max_report_size, 50 * 1024 * 1024, 'max_report_size defaults to 50MB' );
+    for my $bad ( '', 0, -1, '10MB', '1e9' ) {
+        $recv->config->{report_store}{max_report_size} = $bad;
+        is( $recv->max_report_size, 50 * 1024 * 1024,
+            "max_report_size '$bad' uses the default" );
+    }
+    $recv->config->{report_store}{max_report_size} = 4096;
+    is( $recv->max_report_size, 4096, 'max_report_size is configurable' );
+}
+
+# Compress in chunks so the test never holds the inflated bomb either.
+sub bomb {
+    my ( $class, $bytes ) = @_;
+    my $out   = '';
+    my $z     = $class->new( \$out ) or die "$class failed";
+    my $chunk = 'A' x ( 1024 * 1024 );
+    $z->print($chunk) for 1 .. $bytes / length $chunk;
+    $z->close;
+    return $out;
+}
+
+sub test_decompression_bomb {
+    my $size = 64 * 1024 * 1024;
+    my %bomb = (
+        gz  => bomb( 'IO::Compress::Gzip', $size ),
+        zip => bomb( 'IO::Compress::Zip',  $size ),
+    );
+    my %content_type = ( gz => 'application/gzip', zip => 'application/zip' );
+    my $dir          = File::Temp->newdir;
+
+    foreach my $format (qw/ gz zip /) {
+        cmp_ok( length $bomb{$format}, '<', $size / 500,
+            "$format bomb is highly compressed" );
+
+        my $recv = fresh_receiver();
+        my $file = "$dir/bomb.xml.$format";
+        open my $fh, '>:raw', $file or die "open $file: $!";
+        print {$fh} $bomb{$format};
+        close $fh;
+        throws_ok { $recv->from_file($file) }
+        qr/exceeds max_report_size of 52428800 bytes/,
+            "from_file refuses a $format bomb";
+
+        my ( $type, $warned ) = collect_warnings(
+            sub {
+                $recv->from_email_simple(
+                    report_email(
+                        content_type => $content_type{$format},
+                        filename     => "x!example.com!1!2.xml.$format",
+                        body         => $bomb{$format},
+                    )
+                );
+            }
+        );
+        is( $type, undef, "$format bomb attachment is not received" );
+        like(
+            $warned,
+            qr/x!example\.com!1!2\.xml\.$format: .*exceeds max_report_size/,
+            "$format bomb attachment warns"
+        );
+
+        $recv->config->{report_store}{max_report_size} = length( $fixture{xml} ) - 1;
+        throws_ok { $recv->from_file("t/fixtures/test_dmarc.xml.$format") }
+        qr/exceeds max_report_size/,
+            "$format report one byte over the limit is refused";
+
+        $recv->config->{report_store}{max_report_size} = length $fixture{xml};
+        is( $recv->from_file("t/fixtures/test_dmarc.xml.$format"),
+            'aggregate', "$format report at the limit is received" );
+        is( scalar @{ stored_reports($recv) },
+            1, "$format report at the limit is stored" );
+    }
 }
 
 sub test_from_file_gzip {
