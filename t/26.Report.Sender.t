@@ -6,9 +6,10 @@ use Test::Exception;
 use File::Temp ();
 use Net::DNS::Resolver::Mock;
 
-$ENV{MAIL_DMARC_CONFIG_FILE} = 't/mail-dmarc.ini';
-
 use lib 'lib';
+use lib 't/lib';
+use Mail::DMARC::Test::Store qw( $TEST_DB $TEST_INI );
+$ENV{MAIL_DMARC_CONFIG_FILE} = $TEST_INI;
 use Mail::DMARC::PurePerl;
 use Test::File::ShareDir
   -share => { -dist => { 'Mail-DMARC' => 'share' } };
@@ -30,7 +31,7 @@ $resolver->zonefile_parse(join("\n",
 foreach my $callback_type ( qw{ method object fail fallback } ) {
 
     subtest $callback_type => sub{
-        unlink 't/reports-test.sqlite' if -e 't/reports-test.sqlite'; # Clear test database for each run
+        unlink $TEST_DB if -e $TEST_DB; # Clear test database for each run
 
         my $dmarc = Mail::DMARC::PurePerl->new;
         $dmarc->set_resolver($resolver);
@@ -156,7 +157,7 @@ foreach my $callback_type ( qw{ method object fail fallback } ) {
 sub queue_one_report {
     my ($domain) = @_;
     $domain //= 'fastmaildmarc.com';
-    unlink 't/reports-test.sqlite' if -e 't/reports-test.sqlite';
+    unlink $TEST_DB if -e $TEST_DB;
 
     my $dmarc = Mail::DMARC::PurePerl->new;
     $dmarc->set_resolver($resolver);
@@ -191,7 +192,7 @@ email    = dmarc\@example.com
 
 [report_store]
 backend = SQL
-dsn     = dbi:SQLite:dbname=t/reports-test.sqlite
+dsn     = dbi:SQLite:dbname=$TEST_DB
 
 [smtp]
 hostname  = mail.example.com
@@ -272,7 +273,7 @@ subtest 'a 5xx still falls back where the routes are different hosts' => sub {
 
 subtest 'a send failure that is not a Failure object still retires the report'
     => sub {
-    unlink 't/reports-test.sqlite' if -e 't/reports-test.sqlite';
+    unlink $TEST_DB if -e $TEST_DB;
 
     my $dmarc = Mail::DMARC::PurePerl->new;
     $dmarc->set_resolver($resolver);

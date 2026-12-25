@@ -106,6 +106,8 @@ t/backends/mail-dmarc.sql.SQLite.ini
 t/fixtures/test_dmarc.xml
 t/fixtures/test_dmarc.xml.gz
 t/fixtures/test_dmarc.xml.zip
+t/lib/Mail/DMARC/Test/Resolver.pm
+t/lib/Mail/DMARC/Test/Store.pm
 t/mail-dmarc.ini
 t/whitelist
 TODO.md

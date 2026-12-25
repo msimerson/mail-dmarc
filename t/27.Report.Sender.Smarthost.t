@@ -8,9 +8,11 @@ use Net::DNS::Resolver::Mock;
 
 # Pin the config: an installation with a discoverable mail-dmarc.ini would
 # otherwise point these at a real report store.
-$ENV{MAIL_DMARC_CONFIG_FILE} = 't/mail-dmarc.ini';
 
 use lib 'lib';
+use lib 't/lib';
+use Mail::DMARC::Test::Store qw( $TEST_DB $TEST_INI );
+$ENV{MAIL_DMARC_CONFIG_FILE} = $TEST_INI;
 use Mail::DMARC::PurePerl;
 use Mail::DMARC::Report::Sender;
 use Test::File::ShareDir
@@ -167,7 +169,7 @@ email    = dmarc\@example.com
 
 [report_store]
 backend = SQL
-dsn     = dbi:SQLite:dbname=t/reports-test.sqlite
+dsn     = dbi:SQLite:dbname=$TEST_DB
 
 [smtp]
 hostname   = mail.example.com
@@ -177,7 +179,7 @@ transports = Mail::DMARC::Test::Transport
 EO_INI
     close $fh;
 
-    unlink 't/reports-test.sqlite' if -e 't/reports-test.sqlite';
+    unlink $TEST_DB if -e $TEST_DB;
     local $ENV{MAIL_DMARC_CONFIG_FILE} = $ini;
     lives_ok { Mail::DMARC::Report::Sender->new->run }
         'smartssl is not consulted when it will never be used';
@@ -194,7 +196,7 @@ email    = dmarc\@example.com
 
 [report_store]
 backend = SQL
-dsn     = dbi:SQLite:dbname=t/reports-test.sqlite
+dsn     = dbi:SQLite:dbname=$TEST_DB
 
 [smtp]
 hostname  = mail.example.com

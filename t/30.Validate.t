@@ -1,72 +1,44 @@
 use strict;
 use warnings;
 use lib 'lib';
+use lib 't/lib';
+use File::Temp ();
 use Test::More;
 use Mail::DMARC::PurePerl;
+use Mail::DMARC::Test::Resolver;
 
 use Test::File::ShareDir
   -share => { -dist => { 'Mail-DMARC' => 'share' } };
 
 my $dmarc = Mail::DMARC::PurePerl->new();
 
-# Mock DNS lookups
-no warnings 'redefine';
-my %dns_responses;
-*Mail::DMARC::Base::has_dns_rr = sub {
-    my ($self, $type, $domain) = @_;
-    return $dns_responses{$domain}{$type} || 0;
-};
+sub use_zone {
+    my $resolver = Mail::DMARC::Test::Resolver->new;
+    $resolver->zonefile_parse( join "\n", @_, '' ) if @_;
+    $dmarc->set_resolver($resolver);
+    return;
+}
 
-# exists_in_dns() checks DNS rcodes directly so it needs its own mock.
-*Mail::DMARC::PurePerl::_dns_name_exists = sub {
-    my ($self, $domain) = @_;
-    return $dns_responses{$domain}{'NXDOMAIN'} ? 0 : 1;
-};
+my @example_reject = (
+    'example.com.        600 MX  10 mail.example.com.',
+    '_dmarc.example.com. 600 TXT "v=DMARC1; p=reject;"',
+);
 
-# DMARCbis: discover_policy now uses tree_walk; mock it to read %dns_responses
-*Mail::DMARC::PurePerl::tree_walk = sub {
-    my ($self, $from_dom) = @_;
-    $from_dom = lc $from_dom;
-    # Try author domain first, then parent domain (one level up)
-    my $rec = $dns_responses{"_dmarc.$from_dom"}{'TXT'};
-    if ($rec) {
-        return ($rec, $from_dom, $from_dom);
-    }
-    my @labels = split /\./, $from_dom;
-    shift @labels;
-    my $parent = join('.', @labels);
-    if ($parent && $parent ne $from_dom) {
-        $rec = $dns_responses{"_dmarc.$parent"}{'TXT'};
-        if ($rec) {
-            return ($rec, $parent, $parent);
-        }
-    }
-    return (undef, undef, undef);
-};
-
-# Keep fetch_dmarc_record mock for any remaining callers
-*Mail::DMARC::PurePerl::fetch_dmarc_record = sub {
-    my ($self, $zone, $org_dom) = @_;
-    my $rec = $dns_responses{"_dmarc.$zone"}{'TXT'};
-    if ($rec) {
-        return ([$rec], $zone);
-    }
-    if ($org_dom && $org_dom ne $zone) {
-        return $self->fetch_dmarc_record($org_dom);
-    }
-    return ([], $zone);
-};
+sub subdomain_zone {
+    my ($policy) = @_;
+    return (
+        'sub.example.com.    600 A   192.0.2.1',
+        'example.com.        600 NS  ns.example.com.',
+        qq{_dmarc.example.com. 600 TXT "$policy"},
+    );
+}
 
 subtest 'Basic Pass' => sub {
     $dmarc->init;
     $dmarc->header_from('example.com');
     $dmarc->dkim({ domain => 'example.com', result => 'pass', selector => 's1' });
     $dmarc->spf({ domain => 'example.com', scope => 'mfrom', result => 'pass' });
-    
-    %dns_responses = (
-        'example.com' => { MX => 1 },
-        '_dmarc.example.com' => { TXT => 'v=DMARC1; p=reject;' },
-    );
+    use_zone(@example_reject);
 
     my $result = $dmarc->validate;
     is($result->result, 'pass', 'Result is pass');
@@ -78,10 +50,7 @@ subtest 'Non-existent domain without a policy' => sub {
     $dmarc->header_from('no-such-domain.com');
     $dmarc->dkim({ domain => 'no-such-domain.com', result => 'pass', selector => 's1' });
     $dmarc->spf({ domain => 'no-such-domain.com', scope => 'mfrom', result => 'pass' });
-
-    %dns_responses = (
-        'no-such-domain.com' => { NXDOMAIN => 1 },
-    );
+    use_zone();
 
     my $result = $dmarc->validate;
     is($result->result, 'none', 'Result is none');
@@ -141,11 +110,7 @@ subtest 'SPF Fail, DKIM Pass' => sub {
     $dmarc->header_from('example.com');
     $dmarc->dkim({ domain => 'example.com', result => 'pass', selector => 's1' });
     $dmarc->spf({ domain => 'other.com', scope => 'mfrom', result => 'pass' }); # Unaligned
-    
-    %dns_responses = (
-        'example.com' => { MX => 1 },
-        '_dmarc.example.com' => { TXT => 'v=DMARC1; p=reject;' },
-    );
+    use_zone(@example_reject);
 
     my $result = $dmarc->validate;
     is($result->result, 'pass', 'Result is pass (via DKIM)');
@@ -157,11 +122,7 @@ subtest 'Both Fail, Policy Reject' => sub {
     $dmarc->header_from('example.com');
     $dmarc->dkim({ domain => 'other.com', result => 'pass', selector => 's1' }); # Unaligned
     $dmarc->spf({ domain => 'other.com', scope => 'mfrom', result => 'pass' }); # Unaligned
-    
-    %dns_responses = (
-        'example.com' => { MX => 1 },
-        '_dmarc.example.com' => { TXT => 'v=DMARC1; p=reject;' },
-    );
+    use_zone(@example_reject);
 
     my $result = $dmarc->validate;
     is($result->result, 'fail', 'Result is fail');
@@ -173,10 +134,9 @@ subtest 'Both Fail, Policy Quarantine' => sub {
     $dmarc->header_from('example.com');
     $dmarc->dkim({ domain => 'other.com', result => 'pass', selector => 's1' });
     $dmarc->spf({ domain => 'other.com', scope => 'mfrom', result => 'pass' });
-    
-    %dns_responses = (
-        'example.com' => { MX => 1 },
-        '_dmarc.example.com' => { TXT => 'v=DMARC1; p=quarantine;' },
+    use_zone(
+        'example.com.        600 MX  10 mail.example.com.',
+        '_dmarc.example.com. 600 TXT "v=DMARC1; p=quarantine;"',
     );
 
     my $result = $dmarc->validate;
@@ -189,12 +149,7 @@ subtest 'Subdomain Policy' => sub {
     $dmarc->header_from('sub.example.com');
     $dmarc->dkim({ domain => 'other.com', result => 'pass', selector => 's1' });
     $dmarc->spf({ domain => 'other.com', scope => 'mfrom', result => 'pass' });
-    
-    %dns_responses = (
-        'sub.example.com' => { A => 1 },
-        'example.com' => { NS => 1 },
-        '_dmarc.example.com' => { TXT => 'v=DMARC1; p=none; sp=reject;' },
-    );
+    use_zone( subdomain_zone('v=DMARC1; p=none; sp=reject;') );
 
     my $result = $dmarc->validate;
     is($result->result, 'fail', 'Result is fail');
@@ -206,12 +161,7 @@ subtest 'Relaxed Alignment' => sub {
     $dmarc->header_from('sub.example.com');
     $dmarc->dkim({ domain => 'example.com', result => 'pass', selector => 's1' });
     $dmarc->spf({ domain => 'other.example.com', scope => 'mfrom', result => 'pass' });
-    
-    %dns_responses = (
-        'sub.example.com' => { A => 1 },
-        'example.com' => { NS => 1 },
-        '_dmarc.example.com' => { TXT => 'v=DMARC1; p=reject; adkim=r; aspf=r;' },
-    );
+    use_zone( subdomain_zone('v=DMARC1; p=reject; adkim=r; aspf=r;') );
 
     my $result = $dmarc->validate;
     is($result->result, 'pass', 'Result is pass (via relaxed alignment)');
@@ -224,12 +174,7 @@ subtest 'Strict Alignment (Fail)' => sub {
     $dmarc->header_from('sub.example.com');
     $dmarc->dkim({ domain => 'example.com', result => 'pass', selector => 's1' });
     $dmarc->spf({ domain => 'example.com', scope => 'mfrom', result => 'pass' });
-    
-    %dns_responses = (
-        'sub.example.com' => { A => 1 },
-        'example.com' => { NS => 1 },
-        '_dmarc.example.com' => { TXT => 'v=DMARC1; p=reject; adkim=s; aspf=s;' },
-    );
+    use_zone( subdomain_zone('v=DMARC1; p=reject; adkim=s; aspf=s;') );
 
     my $result = $dmarc->validate;
     is($result->result, 'fail', 'Result is fail (strict alignment requested)');
@@ -238,10 +183,7 @@ subtest 'Strict Alignment (Fail)' => sub {
 subtest 'No Policy' => sub {
     $dmarc->init;
     $dmarc->header_from('example.com');
-    
-    %dns_responses = (
-        'example.com' => { MX => 1 },
-    );
+    use_zone('example.com. 600 MX 10 mail.example.com.');
 
     my $result = $dmarc->validate;
     is($result->result, 'none', 'Result is none when no policy found');
@@ -249,11 +191,9 @@ subtest 'No Policy' => sub {
 
 subtest 'PSL Exception (!www.ck)' => sub {
     $dmarc->init;
-    
-    # Mock PSL again for this test
+
     no warnings 'redefine';
-    my $old_psl = \&Mail::DMARC::Base::get_public_suffix_list;
-    *Mail::DMARC::Base::get_public_suffix_list = sub {
+    local *Mail::DMARC::Base::get_public_suffix_list = sub {
         return {
             'ck' => 1,
             '*.ck' => 1,
@@ -264,78 +204,52 @@ subtest 'PSL Exception (!www.ck)' => sub {
     # Rule: *.ck is public suffix. foo.ck matches *.ck.
     # foo.ck is a public suffix (x=2 labels).
     # Org dom of bar.foo.ck is (x+1) = 3 labels -> bar.foo.ck.
-    
+
     # Rule: !www.ck is exception. matches ck (x=1 label).
     # Org dom of bar.www.ck is (x+1) = 2 labels -> www.ck.
-    
+
     is($dmarc->get_organizational_domain('bar.foo.ck'), 'bar.foo.ck', 'bar.foo.ck is org dom (foo.ck is public suffix)');
     is($dmarc->get_organizational_domain('bar.www.ck'), 'www.ck', 'www.ck is org dom (www.ck is NOT public suffix)');
-
-    *Mail::DMARC::Base::get_public_suffix_list = $old_psl;
 };
 
 subtest 'Whitelisting' => sub {
     $dmarc->init;
     $dmarc->header_from('example.com');
     $dmarc->source_ip('1.2.3.4');
-    
-    # Create a temporary whitelist file
-    my $white_file = 't/whitelist_test';
-    open my $fh, '>', $white_file or die $!;
-    print $fh "1.2.3.4 local_policy Whitelisted IP\n";
-    close $fh;
 
-    $dmarc->config->{smtp}{whitelist} = $white_file;
+    my $white = File::Temp->new;
+    print {$white} "1.2.3.4 local_policy Whitelisted IP\n";
+    close $white;
+
+    local $dmarc->config->{smtp}{whitelist} = $white->filename;
     delete $dmarc->{_whitelist}; # Clear cache
 
     # Both fail, but should be whitelisted to 'none'
     $dmarc->dkim({ domain => 'other.com', result => 'pass' });
     $dmarc->spf({ domain => 'other.com', scope => 'mfrom', result => 'pass' });
-    
-    %dns_responses = (
-        'example.com' => { MX => 1 },
-        '_dmarc.example.com' => { TXT => 'v=DMARC1; p=reject;' },
-    );
+    use_zone(@example_reject);
 
     my $result = $dmarc->validate;
     is($result->result, 'fail', 'Result is still fail');
     is($result->disposition, 'none', 'Disposition is none due to whitelist');
     is($result->reason->[0]{type}, 'local_policy', 'Reason type is local_policy');
     is($result->reason->[0]{comment}, 'Whitelisted IP', 'Reason comment matches');
-
-    unlink $white_file;
+    delete $dmarc->{_whitelist};
 };
 
 subtest 'External Reporting Verification' => sub {
-    $dmarc->init;
-    $dmarc->header_from('example.com');
-    
-    %dns_responses = (
-        'example.com' => { MX => 1 },
-        '_dmarc.example.com' => { TXT => 'v=DMARC1; p=none; rua=mailto:dmarc@other.com' },
-        'example.com._report._dmarc.other.com' => { TXT => 'v=DMARC1' },
+    my @zone = (
+        'example.com.        600 MX  10 mail.example.com.',
+        '_dmarc.example.com. 600 TXT "v=DMARC1; p=none; rua=mailto:dmarc@other.com"',
+        'other.com.          600 MX  10 mail.other.com.',
     );
 
-    # We need to mock get_resolver->send for verify_external_reporting
-    no warnings qw(redefine once);
-    my $old_send = Net::DNS::Resolver->can('send');
-    *Net::DNS::Resolver::send = sub {
-        my ($self, $name, $type) = @_;
-        # Very simple mock
-        if ($dns_responses{$name} && $dns_responses{$name}{$type}) {
-             # Return a mock object that has 'answer' method
-             return bless { answer => [ bless { 
-                 type => 'TXT', 
-                 txtdata => $dns_responses{$name}{$type} 
-             }, 'Net::DNS::RR::TXT' ] }, 'Net::DNS::Packet';
-        }
-        return;
-    };
-    *Net::DNS::RR::TXT::txtdata = sub { return $_[0]->{txtdata} };
-    *Net::DNS::RR::TXT::type = sub { return 'TXT' };
+    no warnings 'redefine';
+    local *Mail::DMARC::save_aggregate = sub { return 1 };    # no store needed
 
-    # Mock SUPER::save_aggregate to avoid DB errors
-    *Mail::DMARC::save_aggregate = sub { return 1 };
+    $dmarc->init;
+    $dmarc->header_from('example.com');
+    use_zone( @zone, 'example.com._report._dmarc.other.com. 600 TXT "v=DMARC1"' );
 
     my $result = $dmarc->validate;
     my $rua = $result->published->rua;
@@ -344,16 +258,13 @@ subtest 'External Reporting Verification' => sub {
     my $res = $dmarc->save_aggregate();
     is($res, 1, 'save_aggregate succeeds if verified');
 
-    # Test failure to verify
-    delete $dns_responses{'example.com._report._dmarc.other.com'};
     $dmarc->init;
     $dmarc->header_from('example.com');
+    use_zone(@zone);
     $result = $dmarc->validate;
-    
+
     $res = $dmarc->save_aggregate();
     is($res, undef, 'save_aggregate returns undef if NOT verified');
-
-    *Net::DNS::Resolver::send = $old_send if $old_send;
 };
 
 done_testing();
