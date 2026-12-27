@@ -1,5 +1,7 @@
 ### Unreleased
 
+### 2.20261227
+
 - ci: cache the installed Perl modules, refreshed monthly
 - test(validate): t/04 tests non-existent domains with real NXDOMAIN
 - test(sql): test MySQL and PostgreSQL only on request, in a test db
