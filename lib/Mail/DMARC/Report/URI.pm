@@ -3,7 +3,7 @@ use strict;
 use warnings;
 use feature 'signatures';
 
-our $VERSION = '2.20261225';
+our $VERSION = '2.20261227';
 
 use Carp;
 use URI;
@@ -71,7 +71,7 @@ Mail::DMARC::Report::URI - a DMARC report URI
 
 =head1 VERSION
 
-version 2.20261225
+version 2.20261227
 
 =head1 SYNOPSIS
 

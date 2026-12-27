@@ -1,5 +1,5 @@
 package Mail::DMARC::PurePerl;
-our $VERSION = '2.20261225';
+our $VERSION = '2.20261227';
 use strict;
 use warnings;
 use feature 'signatures';
@@ -828,7 +828,7 @@ Mail::DMARC::PurePerl - Pure Perl implementation of DMARC
 
 =head1 VERSION
 
-version 2.20261225
+version 2.20261227
 
 =head1 METHODS
 
