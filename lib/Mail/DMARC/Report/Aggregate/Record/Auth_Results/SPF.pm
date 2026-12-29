@@ -1,5 +1,5 @@
 package Mail::DMARC::Report::Aggregate::Record::Auth_Results::SPF;
-our $VERSION = '2.20261229';
+our $VERSION = '2.20261230';
 use strict;
 use warnings;
 use feature 'signatures';
@@ -96,7 +96,7 @@ Mail::DMARC::Report::Aggregate::Record::Auth_Results::SPF - auth_results/spf sec
 
 =head1 VERSION
 
-version 2.20261229
+version 2.20261230
 
 =head1 AUTHORS
 

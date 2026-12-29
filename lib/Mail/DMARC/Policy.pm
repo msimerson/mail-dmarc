@@ -4,7 +4,7 @@ use warnings;
 use feature 'signatures';
 no warnings 'experimental::args_array_with_signatures';    ## no critic (ProhibitNoWarnings)
 
-our $VERSION = '2.20261229';
+our $VERSION = '2.20261230';
 
 use Carp;
 
@@ -246,7 +246,7 @@ Mail::DMARC::Policy - a DMARC policy in object format
 
 =head1 VERSION
 
-version 2.20261229
+version 2.20261230
 
 =head1 SYNOPSIS
 

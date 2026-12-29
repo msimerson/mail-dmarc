@@ -1,5 +1,5 @@
 package Mail::DMARC::Report::Store::SQL::Grammars::Base;
-our $VERSION = '2.20261229';
+our $VERSION = '2.20261230';
 use strict;
 use warnings;
 use feature 'signatures';
@@ -398,7 +398,7 @@ Mail::DMARC::Report::Store::SQL::Grammars::Base - SQL shared by the MySQL, Postg
 
 =head1 VERSION
 
-version 2.20261229
+version 2.20261230
 
 =head1 DESCRIPTION
 

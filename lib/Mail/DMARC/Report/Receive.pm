@@ -5,7 +5,7 @@ use feature 'signatures';
 use feature 'try';
 no warnings 'experimental::try';    ## no critic (ProhibitNoWarnings)
 
-our $VERSION = '2.20261229';
+our $VERSION = '2.20261230';
 
 use Carp;
 use Digest::MD5 qw(md5_hex);
@@ -597,7 +597,7 @@ Mail::DMARC::Report::Receive - process incoming DMARC reports
 
 =head1 VERSION
 
-version 2.20261229
+version 2.20261230
 
 =head1 DESCRIPTION
 
