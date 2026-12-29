@@ -8,6 +8,10 @@ our $VERSION = '2.20261225';
 use Carp;
 use URI;
 
+# Each external destination costs a DNS query, so a domain owner must not be
+# able to list an unlimited number of them.
+my $MAX_URIS = 10;
+
 sub new($class) {
     return bless {}, $class;
 }
@@ -20,27 +24,18 @@ sub parse( $self, $str = undef ) {
 
         #       warn "raw: $raw\n";
         my ( $u, $size_f ) = split /!/, $raw;
+        next if !defined $u;
 
         # #39: a bare address is a common slip for a mailto: URI
         $u = "mailto:$u" if $u =~ m{^[^:/@]+@[^:/@]+$};
         my $bytes = $self->get_size_limit($size_f);
-        my $uri   = URI->new($u) or do {
-            carp "can't parse URI from $u";
-            next;
-        };
-        my $scheme = $uri->scheme or next;
-        if ( $scheme eq 'mailto' && lc substr( $u, 0, 7 ) eq 'mailto:' ) {
-            push @valids, { max_bytes => $bytes, uri => $uri };
-            next;
-        }
-        if ( $scheme =~ /^http(s)?/x && lc substr( $u, 0, 4 ) eq 'http' ) {
-            push @valids, { max_bytes => $bytes, uri => $uri };
-            next;
-        }
 
-       #       print "invalid URI scheme: $scheme in $u\n";
-       # 12.1 Discovery - URI schemes found in "rua" tag that are not implemented by
-       #                  a Mail Receiver MUST be ignored.
+        # RFC 9989 4.7: ignore unsupported schemes. Check before URI->new, which
+        # permanently allocates a symbol table for each unknown scheme it sees.
+        next if $u !~ /^(?:mailto|https?):/i;
+
+        push @valids, { max_bytes => $bytes, uri => URI->new($u) };
+        last if @valids == $MAX_URIS;
     }
     return \@valids;
 }
@@ -94,7 +89,8 @@ The place such URIs are specified (see Section 6.2) allows a list of
 these to be provided.  A report is to be sent to each listed URI.
 Mail Receivers MAY impose a limit on the number of URIs that receive
 reports, but MUST support at least two.  The list of URIs is
-separated by commas (ASCII 0x2C).
+separated by commas (ASCII 0x2C).  This module returns the first 10
+supported URIs and ignores the rest.
 
 Each URI can have associated with it a maximum report size that may
 be sent to it.  This is accomplished by appending an exclamation

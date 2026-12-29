@@ -1,5 +1,7 @@
 ### Unreleased
 
+- fix(uri): ignore unsupported rua schemes before parsing the URI
+- fix(uri): use at most 10 rua URIs per record
 - ci: cache the installed Perl modules, refreshed monthly
 - test(validate): t/04 tests non-existent domains with real NXDOMAIN
 - test(sql): test MySQL and PostgreSQL only on request, in a test db
