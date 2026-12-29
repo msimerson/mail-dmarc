@@ -49,9 +49,12 @@ sub human_result( $self, $value = undef ) {
     return $self->{human_result} = $value;
 }
 
+my %IS_FIELD = map { $_ => 1 } qw/ domain selector result human_result /;
+
 sub _from_hash( $self, %args ) {
 
     foreach my $key ( keys %args ) {
+        croak "invalid DKIM field: $key" if !$IS_FIELD{$key};
         $self->$key( $args{$key} );
     }
 

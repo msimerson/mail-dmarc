@@ -15,6 +15,10 @@ sub delete_report( $self, @args ) {
     return $self->backend->delete_report(@args);
 }
 
+sub delivery_failures( $self, @args ) {
+    return $self->backend->delivery_failures(@args);
+}
+
 sub error( $self, @args ) {
     return $self->backend->insert_error(@args);
 }

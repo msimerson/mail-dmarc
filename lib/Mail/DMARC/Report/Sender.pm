@@ -264,8 +264,6 @@ REPORT:
 
     }
 
-    alarm(0);
-
     $self->log_output('dmarc_send_reports done');
     closelog() if $self->{syslog};
 
@@ -275,12 +273,14 @@ REPORT:
 # PODNAME: dmarc_send_reports
 # ABSTRACT: send aggregate reports
 
+# a report that no recipient could be given is tried again by later runs
+my $MAX_ATTEMPTS = 5;
+
 sub send_report( $self, $aggregate, $report ) {
 
-    alarm( $self->{alarm_at} );
-
+    my $rid = $aggregate->metadata->report_id;
     $self->log_output(
-        {   'id'     => $aggregate->metadata->report_id,
+        {   'id'     => $rid,
             'domain' => $aggregate->policy_published->domain,
             'rua'    => $aggregate->policy_published->rua,
         }
@@ -293,35 +293,33 @@ sub send_report( $self, $aggregate, $report ) {
     }
     catch ($error) {
         $self->log_output(
-            {   'id'    => $aggregate->metadata->report_id,
+            {   'id'    => $rid,
                 'error' => 'No valid ruas found - deleting report - ' . $error,
             }
         );
-        $report->store->delete_report( $aggregate->metadata->report_id );
-        alarm(0);
+        $report->store->delete_report($rid);
         return;
     }
 
     # Check we have some receivers
     if ( !@$report_receivers ) {
         $self->log_output(
-            {   'id'    => $aggregate->metadata->report_id,
+            {   'id'    => $rid,
                 'error' => 'No valid ruas found - deleting report',
             }
         );
-        $report->store->delete_report( $aggregate->metadata->report_id );
-        alarm(0);
+        $report->store->delete_report($rid);
         return;
     }
 
     # Generate the XML data and associated metadata
     my $xml                  = $aggregate->as_xml();
     my $xml_compressed       = $report->compress( \$xml );
-    my $xml_compressed_bytes = length Encode::encode_utf8($xml_compressed);
+    my $xml_compressed_bytes = length $xml_compressed;
 
-    my $sent    = 0;
-    my $cc_sent = 0;
-    my @too_big;
+    # so that one domain's list of stalled servers cannot hold up the others
+    my $deadline = time + 2 * $self->{alarm_at};
+    my ( $sent, $deferred, @too_big ) = ( 0, 0 );
 URI:
     foreach my $receiver (@$report_receivers) {
         my $method = $receiver->{uri};
@@ -329,65 +327,97 @@ URI:
 
         if ( $max && $xml_compressed_bytes > $max ) {
             $self->log_output(
-                {   'id'   => $aggregate->metadata->report_id,
+                {   'id'   => $rid,
                     'info' =>
                         "skipping $method: report size ($xml_compressed_bytes) larger than $max",
                 }
             );
-            push @too_big, $method;
+            push @too_big, $receiver;
             next URI;
         }
-        elsif ( 'mailto:' eq substr( $method, 0, 7 ) ) {
-            my ($to) = ( split /:/, $method )[-1];
-            my $cc = $report->config->{smtp}{cc};
-            if ( $cc && $cc ne 'set.this@for.a.while.example.com' && !$cc_sent ) {
-                $self->email(
-                    {   to         => $cc,
-                        compressed => $xml_compressed,
-                        aggregate  => \$aggregate
-                    }
-                );
-                $cc_sent = 1;
-            }
-            $self->email(
-                {   to         => $to,
-                    compressed => $xml_compressed,
-                    aggregate  => \$aggregate
-                }
-            ) and $sent++;
-        }
-        else {
+        if ( !$receiver->{address} ) {
             $self->log_output(
-                {   'id'   => $aggregate->metadata->report_id,
+                {   'id'   => $rid,
                     'info' => "skipping $method: only mailto rua is supported",
                 }
             );
+            next URI;
         }
+
+        my $accepted = $self->email_within_time_limit(
+            {   to         => $receiver->{address},
+                compressed => $xml_compressed,
+                aggregate  => \$aggregate
+            },
+            $deadline
+        );
+        $sent++     if $accepted;
+        $deferred++ if !defined $accepted;
     }
 
-    if ($sent) {
-        $report->store->delete_report( $aggregate->metadata->report_id );
-    }
-    else {
-        my $send_errors = $report->config->{smtp}->{send_errors} // 1;
-        $self->send_too_big_email( \@too_big, $xml_compressed_bytes, $aggregate )
-            if $send_errors;
-        $report->store->delete_report( $aggregate->metadata->report_id );
+    # there is no record of who has a report already, so once anyone does,
+    # sending it again would give them a duplicate
+    if ( !$sent && $deferred ) {
+        $report->store->error( $rid, $self->{_send_error} // 'not sent' );
+        return if $report->store->delivery_failures($rid) < $MAX_ATTEMPTS;
+        $self->log_output( { 'id' => $rid, 'error' => "giving up after $MAX_ATTEMPTS attempts" } );
     }
 
-    alarm(0);
+    # before the copies, so a failure in one cannot cause a second delivery
+    $report->store->delete_report($rid);
+
+    my $cc = $report->config->{smtp}{cc};
+    if ( $cc && $cc ne 'set.this@for.a.while.example.com' && @too_big < @$report_receivers ) {
+        $self->email_within_time_limit(
+            {   to         => $cc,
+                compressed => $xml_compressed,
+                aggregate  => \$aggregate
+            }
+        );
+    }
+
+    $self->send_too_big_email( \@too_big, $xml_compressed_bytes, $aggregate )
+        if !$sent && ( $report->config->{smtp}{send_errors} // 1 );
     return;
 }
 
+# As email(), but each message has a time limit of its own, so that a recipient
+# whose server stalls cannot use up another's
+sub email_within_time_limit( $self, $args, $deadline = undef ) {
+    my $limit = $self->{alarm_at};
+    if ( defined $deadline && $deadline - time < $limit ) {
+        $limit = $deadline - time;
+    }
+    if ( $limit <= 0 && $self->{alarm_at} > 0 ) {
+        $self->{_send_error} //= 'timeout';
+        $self->log_output( { deliver_to => $args->{to}, send_error => 'no time left' } );
+        return;
+    }
+
+    my $accepted;
+    try {
+        alarm($limit);
+        $accepted = $self->email($args);
+        alarm(0);
+    }
+    catch ($error) {
+        alarm(0);
+        die $error if $error ne "timeout\n";    ## no critic (Carp)
+        $self->{_send_error} = 'timeout';
+        $self->log_output( { deliver_to => $args->{to}, send_error => 'timeout' } );
+    }
+    return $accepted;
+}
+
 sub send_too_big_email( $self, $too_big, $bytes, $aggregate ) {
-    my $report = $self->{report};
+    my $report   = $self->{report};
+    my $deadline = time + 2 * $self->{alarm_at};
 
 BIGURI:
-    foreach my $uri (@$too_big) {
-        next BIGURI if 'mailto:' ne substr( $uri, 0, 7 );
-        my ($to) = ( split /:/, $uri )[-1];
+    foreach my $receiver (@$too_big) {
+        my $to   = $receiver->{address} or next BIGURI;
         my $body = $report->sendit->too_big_report(
-            {   uri           => $uri,
+            {   uri           => $receiver->{uri},
                 report_bytes  => $bytes,
                 report_id     => $aggregate->metadata->report_id,
                 report_domain => $aggregate->policy_published->domain,
@@ -395,11 +425,15 @@ BIGURI:
         );
         my $mime_object
             = $report->sendit->smtp->assemble_too_big_message_object( $to, $body );
-        $self->email( { to => $to, mime => $mime_object } );
+        $self->email_within_time_limit( { to => $to, mime => $mime_object }, $deadline );
     }
     return;
 }
 
+# These refuse the login, not the report or its recipient
+my %IS_AUTH_FAILURE = map { $_ => 1 } 530, 534, 535, 538;
+
+# 1 if accepted, 0 if refused for good, undef if it may work later
 sub email( $self, $args ) {
 
     my $to = $args->{to};
@@ -455,7 +489,6 @@ sub email( $self, $args ) {
             $log_data->{dkim} = 1;
         }
         catch ($error) {
-            print "DKIM Signing error\n\t$error\n" if $self->{verbose};
             $log_data->{error}        = 'DKIM Signing error';
             $log_data->{error_detail} = $error;
             $self->log_output($log_data);
@@ -519,7 +552,7 @@ sub email( $self, $args ) {
 
             # Any rung answering 5xx settles the report: the host has refused
             # it, and the rungs are ports on that same host.
-            $permanent ||= $code =~ /^5/x;
+            $permanent ||= $code =~ /^5/x && !$IS_AUTH_FAILURE{$code};
 
             my $timed_out = 'timeout' eq $message;
 
@@ -530,35 +563,22 @@ sub email( $self, $args ) {
             $log_data->{send_error}      = $message;
             $log_data->{send_error_code} = $code;
 
-            # The alarm in send_report bounds the report, not each rung, and
+            # The alarm bounds the message, not each rung, and
             # is not rearmed; carrying on would leave the ladder unbounded and
             # could resend a message the server already took.
             if ($timed_out) {
-                $report->store->error( $rid, $message );
+                $permanent = 0;
                 last;
             }
-
-            next if @transports;
-
-            if ($permanent) {
-
-                # Perma error
-                $log_data->{deleted} = 1;
-                $report->store->delete_report($rid);
-                $success = 0;
-                last;
-            }
-            $report->store->error( $rid, $message );
         }
         last if $done;
     }
 
     $self->log_output($log_data);
 
-    if ($success) {
-        return 1;
-    }
-    return 0;
+    return 1 if $success;
+    $self->{_send_error} = $log_data->{send_error};
+    return $permanent ? 0 : undef;
 }
 
 sub log_output( $self, $args ) {
@@ -584,6 +604,9 @@ sub log_output( $self, $args ) {
     else {
         $log_entry = $args;
     }
+
+    # a remote server's reply must not start a line of its own
+    $log_entry = Mail::DMARC::Base->one_line($log_entry);
 
     syslog( $log_level, $log_entry ) if $self->{syslog};
     print "$log_entry\n"             if $self->{verbose};

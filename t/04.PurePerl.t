@@ -237,9 +237,9 @@ sub test_verify_external_reporting {
     return if $dmarc_dom ne 'mail-dmarc.tnpi.net';
     my $uri_should_be = $dmarc->report->uri->parse(
         URI->new("mailto:invalid-test\@theartfarm.com") );
-    my $uri_via_net
-        = $dmarc->report->uri->parse( $dmarc->result->published->rua );
-    is_deeply( $uri_via_net->[0], $uri_should_be->[0], "$ver, override rua" );
+    my ($uri_via_net)
+        = $dmarc->get_valid_reporting_uri( $dmarc->result->published->rua );
+    is_deeply( $uri_via_net, $uri_should_be->[0], "$ver, override rua" );
 }
 
 sub test_external_report {
@@ -723,6 +723,7 @@ sub test_validate_rfc9989 {
     $dmarc->set_resolver($resolver);
     $dmarc->validate();
     is( $dmarc->result->result, 'permerror', 'From domains over the limit: permerror' );
+    is( $dmarc->result->disposition, 'reject', 'From domains over the limit: reject' );
 
     $dmarc = Mail::DMARC::PurePerl->new( sample_dmarc( header_from => 'tnpi.net' ) );
     $dmarc->set_resolver($resolver);

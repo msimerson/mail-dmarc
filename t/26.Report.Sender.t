@@ -276,7 +276,7 @@ subtest 'a 5xx still falls back where the routes are different hosts' => sub {
         'a custom transports list keeps its fallback' );
 };
 
-subtest 'a send failure that is not a Failure object still retires the report'
+subtest 'a send failure that is not a Failure object retires the report in time'
     => sub {
     unlink $TEST_DB if -e $TEST_DB;
 
@@ -305,7 +305,7 @@ subtest 'a send failure that is not a Failure object still retires the report'
     my $transport = Mail::DMARC::Test::Transport::PlainDie->new;
     $sender->set_transports_method( sub { return ($transport) } );
 
-    lives_ok { $sender->run } 'the run completes';
+    lives_ok { $sender->run for 1 .. 5 } 'the runs complete';
 
     cmp_ok( scalar @{ $store->backend->get_report->{data} }, '==', 0,
         'the failed report is retired rather than left to fail forever' );

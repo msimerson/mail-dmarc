@@ -166,11 +166,11 @@ sub test_parse {
             'domain=tnpi.net;v=DMARC1;p=reject;rua=mailto:dmarc-feedback@theartfarm.com;pct=;ruf=mailto:dmarc-feedback@theartfarm.com'
         ),
         {
-            v   => 'DMARC1',   p => 'reject', domain => 'tnpi.net',
+            v   => 'DMARC1',   p => 'reject',
             rua => 'mailto:dmarc-feedback@theartfarm.com',
             ruf => 'mailto:dmarc-feedback@theartfarm.com',
         },
-        "parse, drops empty values, with location"
+        "parse, drops empty values, and a domain that is not a DMARC tag"
     );
 
     $pol = $pol->parse('v=DMARC1');

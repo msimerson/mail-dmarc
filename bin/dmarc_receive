@@ -23,9 +23,12 @@ pod2usage(0) if !$imap && !$mbox && !$file;
 ## no critic (Carp)
 my $recv = Mail::DMARC::Report::Receive->new() or die;
 $recv->verbose($verbose) if $verbose;
-$recv->from_imap         if $imap;
-$recv->from_mbox($mbox)  if $mbox;
-$recv->from_file($file)  if $file;
+eval {
+    $recv->from_imap         if $imap;
+    $recv->from_mbox($mbox)  if $mbox;
+    $recv->from_file($file)  if $file;
+    1;
+} or die $recv->one_line($@) . "\n";
 
 exit;
 

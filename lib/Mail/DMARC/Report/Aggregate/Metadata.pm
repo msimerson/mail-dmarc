@@ -6,8 +6,6 @@ no warnings 'experimental::args_array_with_signatures';    ## no critic (Prohibi
 
 our $VERSION = '2.20261229';
 
-use XML::LibXML;
-
 use parent 'Mail::DMARC::Base';
 
 sub org_name( $self, $value = undef ) {
@@ -62,24 +60,19 @@ sub as_xml($self) {
 
     foreach my $f (qw/ org_name email extra_contact_info report_id /) {
         my $val = $self->$f or next;
-        $val = XML::LibXML::Text->new($val)->toString();
-        $meta .= "\t\t<$f>$val</$f>\n";
+        $meta .= "\t\t" . $self->xml_element( $f => $val );
     }
-    my $begin = XML::LibXML::Text->new( $self->begin )->toString();
-    my $end   = XML::LibXML::Text->new( $self->end )->toString();
     $meta
-        .= "\t\t<date_range>\n\t\t\t<begin>"
-        . $begin
-        . "</begin>\n"
-        . "\t\t\t<end>"
-        . $end
-        . "</end>\n\t\t</date_range>\n";
+        .= "\t\t<date_range>\n\t\t\t"
+        . $self->xml_element( begin => $self->begin )
+        . "\t\t\t"
+        . $self->xml_element( end => $self->end )
+        . "\t\t</date_range>\n";
 
     # the RFC 9990 schema allows one error element
     my $errors = $self->error;
     if ( $errors && @$errors ) {
-        my $err = XML::LibXML::Text->new( join '; ', @$errors )->toString();
-        $meta .= "\t\t<error>$err</error>\n";
+        $meta .= "\t\t" . $self->xml_element( error => join '; ', @$errors );
     }
     $meta .= "\t</report_metadata>";
     return $meta;

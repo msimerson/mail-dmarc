@@ -273,7 +273,9 @@ sub install_module_cpan {
 
     # some Linux distros break CPAN by auto/preconfiguring it with no URL mirrors.
     # this works around that annoying little habit
-    $CPAN::Config = get_cpan_config();    ## no critic (PackageVars)
+    eval { CPAN::HandleConfig->require_myconfig_or_config; };
+    $CPAN::Config = get_cpan_config()     ## no critic (PackageVars)
+        if !@{ $CPAN::Config->{urllist} || [] };
 
     # a hack to grab the latest version on CPAN before its hits the mirrors
     if ($module eq 'Provision::Unix' && $version) {
@@ -466,13 +468,7 @@ sub get_cpan_config {
         'term_is_latin'           => q[1],
         'unzip'                   => $unzip,
         'urllist'                 => [
-            'http://www.perl.com/CPAN/',
-            'http://mirrors.kernel.org/pub/CPAN/',
-            'ftp://cpan.cs.utah.edu/pub/CPAN/',
-            'ftp://mirrors.kernel.org/pub/CPAN',
-            'ftp://osl.uoregon.edu/CPAN/',
-            'http://cpan.yahoo.com/',
-            'ftp://ftp.funet.fi/pub/languages/perl/CPAN/'
+            'https://www.cpan.org/',
         ],
         'wget' => $wget,
     };

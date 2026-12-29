@@ -6,6 +6,7 @@ use feature 'signatures';
 our $VERSION = '2.20261229';
 
 use Carp;
+use Encode ();
 use IO::Compress::Gzip;
 use IO::Compress::Zip;
 
@@ -23,7 +24,8 @@ sub compress( $self, $xml_ref ) {
 
     # WARNING: changes here MAY require updates in SMTP::assemble_message
     my $cf = 'gz';
-    $zipper->{$cf}->( $xml_ref, \$shrunk ) or croak "unable to compress: $!";
+    my $bytes = Encode::encode_utf8($$xml_ref);
+    $zipper->{$cf}->( \$bytes, \$shrunk ) or croak "unable to compress: $!";
     return $shrunk;
 }
 

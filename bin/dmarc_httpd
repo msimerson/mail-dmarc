@@ -82,6 +82,12 @@ one domain or reporter. C<source_ip> selects one source, required by /source.
 responses are epoch seconds. Volumes are weighted by each record's message
 count; a record with no count is one message.
 
+=head2 Limits
+
+/report returns the newest 1000 reports, or fewer with C<length>. Page through
+the rest with C<start>. /row returns up to 5000 rows, and C<truncated> when
+there are more.
+
 =head2 Received and outgoing reports
 
 A store also queues the reports this host is preparing to send, which are

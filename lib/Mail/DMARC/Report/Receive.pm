@@ -8,6 +8,8 @@ no warnings 'experimental::try';    ## no critic (ProhibitNoWarnings)
 our $VERSION = '2.20261229';
 
 use Carp;
+use Digest::MD5 qw(md5_hex);
+use Encode ();
 use Data::Dumper;
 use Email::MIME;
 use Email::Simple;
@@ -45,12 +47,6 @@ sub from_imap($self) {
             croak "Can't load IO::Socket::SSL: $error\n";
         }
 
-        if ( defined $self->config->{imap}{SSL_verify_mode} ) {
-            IO::Socket::SSL::set_ctx_defaults(
-                SSL_verifycn_scheme => 'imap',
-                SSL_verify_mode     => $self->config->{imap}{SSL_verify_mode},
-            );
-        }
     }
 
     no warnings qw(once);    ## no critic (Warn)
@@ -58,6 +54,7 @@ sub from_imap($self) {
         $server,
         port    => $port,
         use_ssl => $port != 143,
+        ( $port != 143 ? ( ssl_options => $self->_imap_ssl_options($server) ) : () ),
         )
         or do {
         ## no critic (PackageVar)
@@ -68,12 +65,12 @@ sub from_imap($self) {
         croak "Unable to connect to IMAP: $err\n";
         };
 
-    print "connected to IMAP server $server:$port\n" if $self->verbose;
+    $self->progress("connected to IMAP server $server:$port");
 
     $imap->login( $self->config->{imap}{user}, $self->config->{imap}{pass} )
         or croak "Login failed: " . $imap->errstr . "\n";
 
-    print "\tlogged in\n" if $self->verbose;
+    $self->progress("logged in");
 
     my $nm = $imap->select( $self->config->{imap}{folder} );
     $imap->expunge_mailbox( $self->config->{imap}{folder} );
@@ -84,17 +81,23 @@ sub from_imap($self) {
         @mess = $imap->search('UNSEEN');
     }
 
-    print "\tfound " . scalar @mess . " messages\n" if $self->verbose;
+    $self->progress( "found " . scalar(@mess) . " messages" );
 
+    my $unsaved = 0;
     foreach my $i (@mess) {
         print $imap->seen($i) ? '*' : ' ';
         printf "[%03d] ", $i;
         my $message = $imap->get($i) or do {
-            carp "unable to get message $i\n";
+            $self->carp_line("unable to get message $i");
             next;
         };
-        my $type = $self->from_email_simple( Email::Simple->new("$message") );
-        next if !$type;
+        my ( $type, $is_unsaved ) = $self->_receive_message( "message $i", "$message" );
+        if ($is_unsaved) {
+            $unsaved++;
+            $imap->unsee($i);    # fetching it set \Seen, which later runs skip
+            last if !$self->_is_store_available;
+        }
+        next if $is_unsaved || !$type;
         my $done_box
             = $type eq 'aggregate' ? $a_done
             : $type eq 'forensic'  ? $f_done
@@ -103,7 +106,7 @@ sub from_imap($self) {
         $imap->add_flags( $i, '\Seen' );
         if ($done_box) {
             $imap->copy( $i, $done_box ) or do {
-                carp $imap->errstr;
+                $self->carp_line( $imap->errstr );
                 next;
             };
             $imap->add_flags( $i, '\Deleted' );
@@ -111,7 +114,34 @@ sub from_imap($self) {
     }
 
     $imap->quit;
+    croak "reports in $unsaved messages were not stored; they are left unread" if $unsaved;
     return 1;
+}
+
+# One message cannot stop the others. Returns the type of its report, and
+# whether it has one that was not stored and may be if read again.
+sub _receive_message( $self, $name, $text ) {
+    my ( $type, $unsaved );
+    try { ( $type, $unsaved ) = $self->_receive_email( Email::Simple->new($text) ) }
+    catch ($error) { $self->warn_line("skipping $name: $error") }
+    $self->warn_line("$name: $unsaved") if $unsaved;
+    return ( $type, $unsaved ? 1 : 0 );
+}
+
+sub _is_store_available($self) {
+    my $store = $self->report->store->backend;
+    return !$store->can('is_available') || $store->is_available;
+}
+
+# without ssl_options, Net::IMAP::Simple does not check the certificate
+sub _imap_ssl_options( $self, $server ) {
+    my $mode = $self->config->{imap}{SSL_verify_mode} // '';
+    return [
+        SSL_verify_mode     => $mode =~ /\A[0-9]+\z/ ? $mode : 1,    # SSL_VERIFY_PEER
+        SSL_verifycn_scheme => 'imap',
+        SSL_verifycn_name   => $server,
+        SSL_hostname        => $server,
+    ];
 }
 
 sub from_file( $self, $file = undef ) {
@@ -156,11 +186,15 @@ sub from_mbox( $self, $file_name = undef ) {
 }
 
 sub _receive_mbox( $self, $fh ) {
-    my ( $message, $count ) = ( undef, 0 );
+    my ( $message, $count, $unsaved ) = ( undef, 0, 0 );
     my $receive = sub {
         return if !defined $message;
-        $self->from_email_simple( Email::Simple->new($message) );
         $count++;
+        my ( undef, $is_unsaved ) = $self->_receive_message( "message $count", $message );
+        return if !$is_unsaved;
+        $unsaved++;
+        croak "message $count was not stored, and the report store is unavailable"
+            if !$self->_is_store_available;
     };
 
     while ( my $line = <$fh> ) {
@@ -176,32 +210,40 @@ sub _receive_mbox( $self, $fh ) {
         $message .= $line;
     }
     $receive->();
+    croak "reports in $unsaved messages were not stored; import the file again" if $unsaved;
     return $count;
 }
 
 sub from_email_simple( $self, $email ) {
+    my ( $type, $unsaved ) = $self->_receive_email($email);
+    croak $unsaved if $unsaved;
+    return $type;
+}
+
+# returns the type of report found, and why one was not stored
+sub _receive_email( $self, $email ) {
 
     $self->report->init();
     $self->{_envelope_to} = undef;
     $self->{_header_from} = undef;
-    $self->get_submitter_from_subject( $email->header('Subject') );
+    $self->get_submitter_from_subject( scalar( $email->header('Subject') ) // '' );
     my %from_subject = (
         uuid         => $self->report->aggregate->metadata->uuid,
         _envelope_to => $self->{_envelope_to},
         _header_from => $self->{_header_from},
     );
 
-    my $rep_type;
+    my ( $rep_type, $unsaved );
     foreach my $part ( Email::MIME->new( $email->as_string )->parts ) {
         my ( $c_type, @ignore ) = split ';', ( $part->content_type || '' );
         next if $c_type =~ m{^text/(plain|html)$};
         if ( $c_type eq 'text/rfc822-headers' ) {
-            warn "TODO: handle forensic reports\n";    ## no critic (Carp)
+            $self->warn_line('TODO: handle forensic reports');
             $rep_type = 'forensic';
             next;
         }
         if ( $c_type eq 'message/feedback-report' ) {
-            warn "TODO: handle forensic reports\n";    ## no critic (Carp)
+            $self->warn_line('TODO: handle forensic reports');
             $rep_type = 'forensic';
             next;
         }
@@ -209,8 +251,10 @@ sub from_email_simple( $self, $email ) {
         my $filename = $part->filename // '';
         if ( my $format = _attachment_format( $c_type, $filename ) ) {
             $self->_start_report( \%from_subject );
-            if ( $self->_receive_attachment( $part, $filename, $format ) ) {
+            if ( $self->_read_attachment( $part, $filename, $format ) ) {
                 $rep_type = 'aggregate';
+                try { $self->report->save_aggregate }
+                catch ($error) { $unsaved = "unable to store $filename: $error" }
 
                 # the Subject has one Report-ID; later reports use their XML's
                 delete $from_subject{uuid};
@@ -223,10 +267,10 @@ sub from_email_simple( $self, $email ) {
         elsif ( $c_type eq 'multipart/related' ) {
         }
         else {
-            warn "Unknown message part $c_type\n";    ## no critic (Carp)
+            $self->warn_line("Unknown message part $c_type");
         }
     }
-    return $rep_type;
+    return ( $rep_type, $unsaved );
 }
 
 sub _start_report( $self, $from_subject ) {
@@ -284,19 +328,17 @@ sub inflate( $self, $format, $compressed_ref ) {
     return $out;
 }
 
-sub _receive_attachment( $self, $part, $filename, $format ) {
-    my $received = 0;
+sub _read_attachment( $self, $part, $filename, $format ) {
+    my $is_read = 0;
     try {
         $self->get_submitter_from_filename($filename);
         my $xml = $part->body;
         $xml = $self->inflate( $format, \$xml ) if $INFLATER{$format};
-        $self->handle_body($xml);
-        $received = 1;
+        $self->_read_body($xml);
+        $is_read = 1;
     }
-    catch ($error) {
-        warn "failure processing $filename: $error";
-    }
-    return $received;
+    catch ($error) { $self->warn_line("failure processing $filename: $error") }
+    return $is_read;
 }
 
 sub get_submitter_from_filename( $self, $filename ) {
@@ -338,14 +380,19 @@ sub get_submitter_from_subject( $self, $subject ) {
 }
 
 sub handle_body( $self, $body ) {
+    $self->_read_body($body);
+    return $self->report->save_aggregate();
+}
 
-    print "handling decompressed body\n" if $self->{verbose};
+# leaves a report that needs only saving, or croaks
+sub _read_body( $self, $body ) {
+    $self->progress("handling decompressed body");
     if ( $body =~ /xmlns=/ ) {
 
         # RFC 9990 defines xmlns="urn:ietf:params:xml:ns:dmarc-2.0" as the
         # official namespace. Strip it so un-namespaced XPath queries
         # (/feedback/...) continue to work with XML::LibXML.
-        print "NOTICE: removing xmlns from XML document\n" if $self->{verbose};
+        $self->progress("NOTICE: removing xmlns from XML document");
         $body =~ s/\s+xmlns="[^"]*"//g;
     }
 
@@ -359,6 +406,9 @@ sub handle_body( $self, $body ) {
     );
     my $meta = $self->do_node_report_metadata( $dom->findnodes("/feedback/report_metadata") );
 
+    # so that it is recognised when read again
+    $meta->uuid( 'no-id-' . md5_hex( Encode::encode_utf8($body) ) ) if !length( $meta->uuid // '' );
+
     # the reporter's own domain, when neither Subject nor filename named the receiver
     $self->{_envelope_to} ||= $self->_email_domain( $meta->email // '' );
     $self->do_node_policy_published(
@@ -368,22 +418,30 @@ sub handle_body( $self, $body ) {
         $self->do_node_record($record);
     }
 
-    return $self->report->save_aggregate();
+    my $store = $self->report->store->backend;
+    $store->check_aggregate( $self->report->aggregate ) if $store->can('check_aggregate');
+    return;
 }
+
 
 sub report($self) {
     return $self->{report} if ref $self->{report};
     return $self->{report} = Mail::DMARC::Report->new();
 }
 
+sub _text( $node, $path ) {
+    my $text = $node->findnodes($path)->string_value;
+    return $text =~ s/\A\s+//r =~ s/(?<!\s)\s+\z//r;
+}
+
 sub do_node_report_metadata( $self, $node ) {
 
     foreach my $n (qw/ org_name email extra_contact_info /) {
         $self->report->aggregate->metadata->$n(
-            $node->findnodes("./$n")->string_value );
+            _text( $node, "./$n" ) );
     }
 
-    my $rid = $node->findnodes("./report_id")->string_value;
+    my $rid = _text( $node, "./report_id" );
     $rid = substr( $rid, 1 ) if '<' eq substr( $rid, 0, 1 );    # remove <
     chop $rid if '>' eq substr( $rid, -1, 1 );                  # remove >
     $self->report->aggregate->metadata->report_id($rid);
@@ -394,7 +452,7 @@ sub do_node_report_metadata( $self, $node ) {
 
     foreach my $n (qw/ begin end /) {
         $self->report->aggregate->metadata->$n(
-            $node->findnodes("./date_range/$n")->string_value );
+            _text( $node, "./date_range/$n" ) );
     }
 
     foreach my $n ( $node->findnodes("./error") ) {
@@ -409,7 +467,7 @@ sub do_node_policy_published( $self, $node ) {
 
     my %tag_for = ( testing => 't' );
     foreach my $n (qw/ domain adkim aspf p sp np t testing psd fo discovery_method /) {
-        my $val = $node->findnodes("./$n")->string_value;
+        my $val = _text( $node, "./$n" );
         $val =~ s/\s*//g;           # remove whitespace
         next if !length $val;       # fo=0 is a value, not an absent tag
         my $tag = $tag_for{$n} // $n;
@@ -426,13 +484,13 @@ sub do_node_record( $self, $node ) {
     $self->do_node_record_auth( \$rec, $node );
 
     foreach my $r (qw/ source_ip count /) {
-        $rec->row->$r( $node->findnodes("./row/$r")->string_value );
+        $rec->row->$r( _text( $node, "./row/$r" ) );
     }
 
     # policy_evaluated
     foreach my $pe (qw/ disposition dkim spf /) {
         my $ResultType
-            = $node->findnodes("./row/policy_evaluated/$pe")->string_value;
+            = _text( $node, "./row/policy_evaluated/$pe" );
         if ( $pe eq 'disposition' ) {
             if ( $ResultType !~ /^(none|quarantine|reject)$/ ) {
                 $ResultType = 'none';    # invalid DispositionType (Facebook)
@@ -451,13 +509,13 @@ sub do_node_record( $self, $node ) {
 
     # identifiers
     foreach my $i (qw/ envelope_to envelope_from header_from /) {
-        $rec->identifiers->$i( $node->findnodes("./identifiers/$i")->string_value );
+        $rec->identifiers->$i( _text( $node, "./identifiers/$i" ) );
     }
 
     # for reports from junc.org with mis-labeled identifiers
     if ( !$rec->identifiers->header_from ) {
         $rec->identifiers->header_from(
-            $node->findnodes("./identities/header_from")->string_value );
+            _text( $node, "./identities/header_from" ) );
     }
 
     # last resort...
@@ -468,7 +526,10 @@ sub do_node_record( $self, $node ) {
         $rec->identifiers->header_from( $self->{_header_from} );
     }
 
-    print Data::Dumper::Dumper($rec) if $self->verbose;
+    if ( $self->verbose ) {
+        local $Data::Dumper::Useqq = 1;
+        print Data::Dumper::Dumper($rec);
+    }
     $self->report->aggregate->record($rec);
     return $rec;
 }
@@ -477,29 +538,33 @@ sub do_node_record_auth( $self, $row, $node ) {
 
     my @spf = qw/ domain scope result /;
 
-    foreach ( $node->findnodes("./auth_results/spf") ) {
-        my %spf
-            = map { $_ => $node->findnodes("./auth_results/spf/$_")->string_value }
-            @spf;
+    foreach my $result ( $node->findnodes("./auth_results/spf") ) {
+        my %spf = map { $_ => _text( $result, "./$_" ) } @spf;
 
         if ( $spf{scope} && !$self->is_valid_spf_scope( $spf{scope} ) ) {
-            carp "invalid scope: $spf{scope}, ignoring";
+            $self->carp_line("invalid scope: $spf{scope}, ignoring");
             delete $spf{scope};
         }
 
         # this is for reports from ivenue.com with result=unknown
-        if ( $spf{result} && !$self->is_valid_spf_result( $spf{result} ) ) {
-            carp "invalid SPF result: $spf{result}, setting to temperror";
+        if ( !$self->is_valid_spf_result( $spf{result} ) ) {
+            $self->carp_line("invalid SPF result: $spf{result}, setting to temperror");
             $spf{result} = 'temperror';
         }
         $$row->auth_results->spf( \%spf );
     }
 
     my @dkim = qw/ domain selector result human_result /;
-    foreach ( $node->findnodes("./auth_results/dkim") ) {
-        my %dkim
-            = map { $_ => $node->findnodes("./auth_results/dkim/$_")->string_value }
-            @dkim;
+    foreach my $result ( $node->findnodes("./auth_results/dkim") ) {
+        my %dkim = map { $_ => _text( $result, "./$_" ) } @dkim;
+
+        $dkim{result} = lc $dkim{result};
+        if ( $dkim{result}
+            !~ /\A(?:pass|fail|neutral|none|permerror|policy|temperror)\z/ )
+        {
+            $self->carp_line("invalid DKIM result: $dkim{result}, setting to temperror");
+            $dkim{result} = 'temperror';
+        }
         $$row->auth_results->dkim( \%dkim );
     }
 
@@ -512,8 +577,8 @@ sub do_node_record_reason( $self, $row, $node ) {
     #                    local_policy other /;
 
     foreach my $r ( $node->findnodes("./row/policy_evaluated/reason") ) {
-        my $type    = $r->findnodes('./type')->string_value or next;
-        my $comment = $r->findnodes('./comment')->string_value;
+        my $type    = _text( $r, './type' ) or next;
+        my $comment = _text( $r, './comment' );
         $$row->row->policy_evaluated->reason(
             { type => $type, comment => $comment } );
     }
@@ -559,6 +624,8 @@ C<from_file> accepts a file path and auto-detects the file type:
 =back
 
 C<from_imap> and C<from_mbox> create an Email::Simple object from each message and pass it to from_email_simple. C<from_mbox> reads an mboxrd file and returns the number of messages read. In an mboxo file, a body line written as ">From " loses its ">"; report attachments are encoded and have no such lines.
+
+A message that cannot be read is skipped with a warning. When a report cannot be stored, C<from_imap> leaves its message unread and goes on to the next, and both croak at the end of the run. They stop early only if the report store is unavailable. Reports that were stored are recognised when read again.
 
 =head2 from_email_simple
 

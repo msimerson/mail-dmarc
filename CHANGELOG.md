@@ -1,9 +1,57 @@
-### Unreleased
+### 2.20261230
+
+#### Security
+
+- fix(validate): a malformed From evaded the domain's policy (CWE-290)
+  - From is now parsed strictly; if malformed, it can never pass, and
+    the strictest policy of any domain in it applies
+- fix(validate): an empty SPF or DKIM domain aligned with any From (CWE-290)
+- fix(policy): domain= in a DMARC record replaced its domain (CWE-20)
+  - its policy and reports were attributed to the domain it named
+- fix(http): /dmarc/json/validate could call any method (CWE-470)
+  - without a login, such as to have the server read a file
+- fix(receive): the IMAP server's certificate was not checked (CWE-295)
+  - this exposed the mailbox password. For a server with a self signed
+    certificate, trust its CA or set SSL_verify_mode = 0
+- fix(validate): limit the DNS queries a message can cause (CWE-770)
+
+#### Other
+
+- doc(SECURITY): added
+- fix(validate): parse From with Email::Address::XS
+- fix(validate): permerror, not fail, when From has no usable domain
+- fix(validate): permerror, not pass, when From is malformed
+- fix(validate): reject a From header with more than 5 domains
+- fix(validate): temperror, not pass, if a lookup for alignment fails
+- fix(validate): a rua override replaces only its own destination
+- fix(base): refuse domains over 253 octets, accept underscores
+- fix(http): log report store errors, not send them to clients
+- fix(http): limit report lists to the newest 1000, rows to 5000
+- fix(uri): a mailto rua must name one address, and is decoded
+- fix(uri): a bad rua entry no longer stops the others
+- fix(receive): read each DKIM and SPF result, not the first again
+- fix(receive): leave IMAP mail unread when its report is not stored
+- fix(receive): one bad message no longer stops an IMAP or mbox run
+- fix(sender): keep a report for 5 runs after a temporary failure
+- fix(sender): a refused smarthost login no longer drops reports
+- fix(sender): limit time per recipient and report, and MX hosts
+- fix(sender): a 5xx refusal no longer deletes a report twice
+- fix(sender): a report's size was overstated against rua limits
+- fix: no control characters in log entries
+- fix(report): escape every value in the XML, encode it as UTF-8
+- fix(store): keep received reports apart from outgoing ones
+- fix(store): keep a record for each From and envelope domain
+- fix(store): make every value fit its column before it is stored
+- fix(store): store a report whole, or not at all
+- fix(store): long rua lists, run share/mail_dmarc_rua_text.*
+- fix(store): replace a lost database connection
+- fix(psl): verify the suffix list's source and content
+- fix(install_deps): use https, keep an existing CPAN config
 
 ### 2.20261229
 
-- fix(uri): ignore unsupported rua schemes before parsing the URI
-- fix(uri): use at most 10 rua URIs per record
+- fix(uri): rua scheme memory leak, remote DoS (CVE-2026-161961)
+- fix(uri): use at most 10 rua URIs per record, to limit DNS queries (CWE-770)
 - fix(validate): save reports only for mailto rua, not http(s)
 
 ### 2.20261227

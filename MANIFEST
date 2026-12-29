@@ -52,6 +52,7 @@ MANIFEST.SKIP
 META.json
 META.yml
 README.md
+SECURITY.md
 share/dmarc_whitelist
 share/html/dmarc.css
 share/html/index.html
@@ -72,6 +73,8 @@ share/mail_dmarc_rfc9990.pgsql
 share/mail_dmarc_rfc9990.sqlite
 share/mail-dmarc.cron
 share/mail-dmarc.ini
+share/mail_dmarc_rua_text.mysql
+share/mail_dmarc_rua_text.pgsql
 share/mail_dmarc_schema.mysql
 share/mail_dmarc_schema.pgsql
 share/mail_dmarc_schema.sqlite
@@ -100,6 +103,8 @@ t/26.Report.Sender.t
 t/27.Report.Sender.Smarthost.t
 t/28.View.Reports.t
 t/30.Validate.t
+t/31.Untrusted.Input.t
+t/32.Report.Failures.t
 t/backends/mail-dmarc.sql.mysql.ini
 t/backends/mail-dmarc.sql.Pg.ini
 t/backends/mail-dmarc.sql.SQLite.ini
