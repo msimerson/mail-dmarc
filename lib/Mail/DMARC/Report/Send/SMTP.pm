@@ -5,7 +5,7 @@ use feature 'signatures';
 use feature 'try';
 no warnings 'experimental::try';    ## no critic (ProhibitNoWarnings)
 
-our $VERSION = '2.20261225';
+our $VERSION = '2.20261229';
 
 use Carp;
 use Email::MIME;
@@ -220,7 +220,7 @@ Mail::DMARC::Report::Send::SMTP - utility methods for sending reports via SMTP
 
 =head1 VERSION
 
-version 2.20261225
+version 2.20261229
 
 =head2 SUBJECT FIELD
 

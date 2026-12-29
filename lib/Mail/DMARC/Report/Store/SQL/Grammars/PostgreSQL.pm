@@ -1,5 +1,5 @@
 package Mail::DMARC::Report::Store::SQL::Grammars::PostgreSQL;
-our $VERSION = '2.20261225';
+our $VERSION = '2.20261229';
 use strict;
 use warnings;
 use feature 'signatures';
@@ -33,7 +33,7 @@ Mail::DMARC::Report::Store::SQL::Grammars::PostgreSQL - Grammar for working with
 
 =head1 VERSION
 
-version 2.20261225
+version 2.20261229
 
 =head1 SYPNOSIS
 

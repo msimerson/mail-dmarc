@@ -58,6 +58,21 @@ sub test_parse {
     );
     is( @$mixed, 2, 'parse filters unsupported schemes (ftp)' );
 
+    is( @{ $uri->parse('MAILTO:a@example.com,HTTPS://ok.example/') },
+        2, 'parse matches schemes case-insensitively' );
+
+    is( @{ $uri->parse('dmarctesta:x,httpdmarctest:x,dmarctestb:x!10m') },
+        0, 'parse ignores unknown schemes' );
+    my @leaked = grep {/dmarctest/} keys %URI::;
+    is( "@leaked", '', 'parse leaves no symbol table behind for unknown schemes' );
+
+    my @many = map {"mailto:r$_\@example.com"} 1 .. 12;
+    is_deeply(
+        [ map {"$_->{uri}"} @{ $uri->parse( join ',', 'ftp://invalid.example', @many ) } ],
+        [ @many[ 0 .. 9 ] ],
+        'parse returns the first 10 supported URIs'
+    );
+
     my $bare = $uri->parse('dmarc@example.com');
     is( $bare->[0]{uri}, 'mailto:dmarc@example.com', 'parse, bare address as mailto (#39)' );
 

@@ -1,5 +1,13 @@
 ### Unreleased
 
+### 2.20261229
+
+- fix(uri): ignore unsupported rua schemes before parsing the URI
+- fix(uri): use at most 10 rua URIs per record
+- fix(validate): save reports only for mailto rua, not http(s)
+
+### 2.20261227
+
 - ci: cache the installed Perl modules, refreshed monthly
 - test(validate): t/04 tests non-existent domains with real NXDOMAIN
 - test(sql): test MySQL and PostgreSQL only on request, in a test db
@@ -8,7 +16,6 @@
 - fix(receive): never load external DTDs or entities from a report
 - fix: print the PSL path, MX lookups and subjects only when verbose
 - fix(validate): warn when auto_save fails, not drop it silently
-- fix(validate): save reports only for mailto rua, not http(s)
 - fix(base): has_dns_rr no longer dies on types like CNAME
 - fix(sender): name the error when Mail::DKIM won't load
 - refactor(sender): parse options in dmarc_send_reports, not in run()
