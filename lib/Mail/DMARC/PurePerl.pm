@@ -169,7 +169,9 @@ sub save_aggregate($self) {
         $pol = $self->result->published;
     } catch ($e) { };
     if ( $pol && $self->has_valid_reporting_uri( $pol->rua ) ) {
-        my @valid_report_uris = $self->get_valid_reporting_uri( $pol->rua );
+        my @mailto_uris = grep { $_->{uri}->scheme eq 'mailto' }
+            $self->get_valid_reporting_uri( $pol->rua )
+            or return;
 
         my $filtered_report_uris = join(
             ',',
@@ -177,7 +179,7 @@ sub save_aggregate($self) {
                 $_->{'uri'}
                     . (
                     ( $_->{'max_bytes'} > 0 ) ? ( '!' . $_->{'max_bytes'} ) : q{} )
-            } @valid_report_uris
+            } @mailto_uris
         );
 
         $self->result->published->rua($filtered_report_uris);
