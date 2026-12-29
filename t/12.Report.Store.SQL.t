@@ -136,10 +136,25 @@ while ( my $file = readdir( $dir ) ) {
     test_sqlite_ip_blob();
     test_policy_published_rfc9990();
     test_warn_if_schema_outdated($provider);
+    test_overlong_values($provider);
+    test_reconnect($provider);
+    test_reconnect_after_lost_transaction($provider);
+    test_remote_text($provider);
+    test_reports_without_id($provider);
+    test_huge_values($provider);
+    test_is_available($provider);
+    test_older_charsets($provider);
+    test_older_columns($provider);
+    test_octets_of_config($provider);
+    test_octets_of_domains($provider);
+    test_any_value_is_storable($provider);
+    test_domain_added_by_another_process($provider);
+    test_widths_after_reconnect($provider);
 
     test_cleanup( $provider );
 }
 closedir( $dir );
+undef $sql;    # DBD::SQLite can crash if a reopened handle lives until perl exits
 done_testing();
 exit;
 
@@ -224,38 +239,33 @@ sub test_save_aggregate_fails_on_transient_error {
     }
     is( reports_stored(), $before, "save_aggregate, and stores none of it ($provider)" );
 
-    # a report's own text, such as a field reading "Lock wait timeout", is
-    # not a database error
-    my $rid;
-    {
-        no warnings 'redefine';
-        local *Mail::DMARC::Report::Store::SQL::insert_agg_record
-            = sub { die "Lock wait timeout exceeded\n" };
-        stderr_like {
-            $rid = $sql->save_aggregate(
-                received_aggregate( "lock-text-$provider", [ '192.0.2.10', 'one.example' ] ) );
-        } qr/skipped a record/, "save_aggregate, error text alone does not fail the report ($provider)";
-    }
-    ok( $rid, "save_aggregate, and the report is stored ($provider)" );
 }
 
 sub test_save_aggregate_skips_refused_domain {
     my ($provider) = @_;
-    my $get_domain_id = \&Mail::DMARC::Report::Store::SQL::get_domain_id;
     my $rid;
-    {
-        no warnings 'redefine';
-        local *Mail::DMARC::Report::Store::SQL::get_domain_id = sub {
-            die "domain too long\n" if $_[1] eq 'refused.example';
-            return $get_domain_id->(@_);
-        };
-        stderr_like {
-            $rid = $sql->save_aggregate( received_aggregate( "refused-domain-$provider",
-                [ '192.0.2.10', 'refused.example' ], [ '192.0.2.11', 'two.example' ] ) );
-        } qr/skipped a record from 192\.0\.2\.10/,
-            "save_aggregate, a record whose domain is refused is skipped ($provider)";
-    }
+    stderr_like {
+        $rid = $sql->save_aggregate( received_aggregate( "refused-domain-$provider",
+            [ '192.0.2.10', 'x' x 254 ], [ '192.0.2.11', 'two.example' ] ) );
+    } qr/skipped a record from 192\.0\.2\.10/,
+        "save_aggregate, a record whose domain cannot be stored is skipped ($provider)";
     is_deeply( stored_rows($rid), ['two.example'], "save_aggregate, and the rest stored ($provider)" );
+}
+
+sub test_domain_added_by_another_process {
+    my ($provider) = @_;
+    my $domain = lc "raced-$provider.example";
+    my $query  = \&Mail::DMARC::Report::Store::SQL::query;
+    my $raced;
+    no warnings 'redefine';
+    local *Mail::DMARC::Report::Store::SQL::query = sub {
+        my ( $self, $statement, @args ) = @_;
+        $raced //= $query->( $self, 'INSERT INTO domain (domain) VALUES (?)', [$domain] )
+            if $statement =~ /^INSERT INTO domain/;
+        return $query->( $self, $statement, @args );
+    };
+    my $id = eval { $sql->get_domain_id($domain) };
+    ok( $id && $id == $raced, "a domain another process has just added is found ($provider)" ) or diag $@;
 }
 
 # Concurrent saves of the same new domain collide if its INSERT waits inside
@@ -339,25 +349,10 @@ sub test_save_aggregate_skips_bad_record {
             received_aggregate( "bad-record-$provider",
                 [ 'not-an-ip', 'one.example' ], [ '192.0.2.10', 'two.example' ] )
         );
-    } qr/skipped a record from not-an-ip in report \d+/,
+    } qr/skipped a record from not-an-ip:/,
         "save_aggregate, warns of a record it cannot store ($provider)";
     is_deeply( stored_rows($rid), ['two.example'],
         "save_aggregate, stores the report's other records ($provider)" );
-}
-
-# one bind parameter per record would pass SQLite's limit of 32766
-sub test_save_aggregate_is_atomic {
-    my ($provider) = @_;
-    my $before = scalar @{ $sql->get_report->{data} };
-
-    dies_ok {
-        $sql->save_aggregate(
-            received_aggregate( "atomic-$provider",
-                [ '192.0.2.10', 'one.example' ], [ 'not-an-ip', 'two.example' ] )
-        );
-    } "save_aggregate, a bad record fails the save ($provider)";
-    is( scalar @{ $sql->get_report->{data} }, $before,
-        "save_aggregate, a failed save leaves no report behind ($provider)" );
 }
 
 sub test_aggregates {
@@ -1307,7 +1302,8 @@ sub test_query {
 sub test_query_update {
     my $victims = $sql->query( 'SELECT id FROM report' . $sql->grammar->limit );
     foreach my $v (@$victims) {
-        my $r = $sql->query( $sql->grammar->insert_error(0), [ time, $v->{id} ] );
+        my $r = $sql->query(
+            'UPDATE report SET ' . $sql->grammar->end_column . '=? WHERE id=?', [ time, $v->{id} ] );
         ok( $r, "query_update, $r" );
 
         dies_ok { $sql->query( 'UPDATE report SET ed=? WHERE id=?', [ time, $v->{id} ] ) }
@@ -1408,6 +1404,257 @@ sub test_policy_published_rfc9990 {
     my $stored = $sql->query( $sql->grammar->select_report_reason, [$rr_id] );
     ok( ( grep { $_->{type} eq 'other' && $_->{comment} eq 'policy_test_mode' } @$stored ),
         'insert_rr_reason, unknown type stored as other' );
+}
+
+sub test_overlong_values {
+    my ($provider) = @_;
+    my $agg = received_aggregate("overlong-$provider");
+    $agg->policy_published->{rua} = join ',', map { "mailto:$_" . ( 'x' x 80 ) . '@long.example' } 1 .. 4;
+    my $rec = Mail::DMARC::Report::Aggregate::Record->new(
+        identifiers  => { header_from => 'long.example' },
+        auth_results => {
+            spf  => [ { domain => '', result => 'pass', scope => 'mfrom' } ],
+            dkim => [
+                { domain => 'x' x 300,      selector => 's', result => 'fail' },
+                { domain => 'long.example', selector => 's' x 300, result => 'fail',
+                    human_result => "caf\x{e9}\0" . ( 'h' x 300 ) },
+            ],
+        },
+        row => { source_ip => '192.0.2.77', count => 1, policy_evaluated => {
+            disposition => 'none', dkim => 'fail', spf => 'fail',
+            reason => [ { type => 'other', comment => 'c' x 1000 } ] } },
+    );
+    $agg->record($rec);
+
+    my $rid;
+    stderr_is { $rid = $sql->save_aggregate($agg) } '', "overlong values are stored without a warning ($provider)";
+    my $rows = $sql->query( 'SELECT id FROM report_record WHERE report_id=?', [$rid] );
+    is( scalar @$rows, 1, "a record with overlong values is kept ($provider)" ) or return;
+    my $dkim = $sql->get_row_dkim( $rows->[0]{id} );
+    is_deeply( [ map { $_->{domain} } @$dkim ], ['long.example'],
+        "only the signature whose domain cannot be stored is dropped ($provider)" );
+    like( $dkim->[0]{human_result}, qr/\Acaf\?\?hhh/, "text is made storable ($provider)" );
+
+    my $rua = $sql->get_report_policy_published($rid)->rua;
+    is( scalar( split /,/, $rua ), 4, "a long rua list is stored whole ($provider)" );
+    {
+        local $sql->{_column_info}{report_policy_published} = { rua => { width => 255 } };
+        is( $sql->_storable( report_policy_published => rua => $agg->policy_published->{rua} ),
+            join( ',', ( split /,/, $rua )[ 0, 1 ] ), "or whole URIs of it, in an older schema ($provider)" );
+    }
+    $sql->delete_report($rid);
+}
+
+sub test_reconnect_after_lost_transaction {
+    my ($provider) = @_;
+    return if $provider ne 'MySQL';
+
+    my $kill = sub { lose_connection($provider) };
+    dies_ok { $sql->in_transaction( sub { $kill->(); $sql->query('SELECT id FROM report') } ) }
+        'a connection lost in a transaction fails it';
+    lives_ok { $sql->in_transaction( sub { $sql->query('SELECT id FROM report') } ) }
+        'and is replaced for the next';
+    $kill->();
+    dies_ok { $sql->in_transaction( sub { 1 } ) } 'a connection lost before a transaction fails it';
+    lives_ok { $sql->in_transaction( sub { $sql->query('SELECT id FROM report') } ) }
+        'and is replaced for the next';
+
+}
+
+sub test_remote_text {
+    my ($provider) = @_;
+    my $agg = received_aggregate( 'i' x 300 . "\x{e9}-$provider" );
+    $agg->metadata->org_name( 'o' x 300 . $provider );
+    $agg->metadata->extra_contact_info( 'e' x 300 );
+    my $rid;
+    lives_ok { $rid = $sql->save_aggregate($agg) } "an overlong reporter and ID are stored ($provider)" or return;
+    is( $sql->save_aggregate($agg), $rid, "and recognised when redelivered ($provider)" );
+
+    lives_ok { $sql->insert_error( $rid, "r\xE9essayez plus tard" ) } "an SMTP reply of any bytes is stored ($provider)";
+    is( $sql->delivery_failures($rid), 1, "and counted ($provider)" );
+    $sql->delete_report($rid);
+}
+
+sub test_widths_after_reconnect {
+    my ($provider) = @_;
+    no warnings 'redefine';
+    my $class = ref $sql->grammar;
+    no strict 'refs';
+    local *{"${class}::select_columns"} = sub { "SELECT 'error' AS name, 10 AS width WHERE ? <> ''" };
+    delete $sql->{_column_info};
+    $sql->dbix->dbh->disconnect;
+    $sql->{_used_at} = 0;
+    is( length $sql->_storable( report_error => error => 'x' x 20 ), 10,
+        "column widths outlive a reconnect ($provider)" );
+    delete $sql->{_column_info};
+}
+
+sub test_huge_values {
+    my ($provider) = @_;
+    my $huge = '"' x 40_000_000;
+    my $rid;
+    local $SIG{__WARN__} = sub { };
+    lives_ok {
+        $rid = $sql->save_aggregate(
+            received_aggregate( "huge-$provider", [ '192.0.2.1', $huge ], [ '192.0.2.2', 'ok.example' ] ) )
+    } "a huge value does not fail the report ($provider)" or return;
+    my $rows = $sql->query( 'SELECT id FROM report_record WHERE report_id=?', [$rid] );
+    is( scalar @$rows, 1, "only its own record is skipped ($provider)" );
+    $sql->delete_report($rid);
+}
+
+# those of the MySQL schema before 2024
+sub test_older_charsets {
+    my ($provider) = @_;
+    $sql->_column_width( $_ => 'id' ) foreach qw/ author domain report_record_reason /;
+    local $sql->{_column_info}{author} = { org_name => { width => 253, charset => 'ascii' } };
+    local $sql->{_column_info}{domain} = { domain   => { width => 253, charset => 'ascii' } };
+    local $sql->{_column_info}{report_record_reason} = { comment => { width => 255, charset => 'utf8mb3' } };
+    my $agg = received_aggregate( "charset-$provider", [ '192.0.2.1', "b\xFCcher.example" ] );
+    $agg->metadata->org_name("Soci\xE9t\xE9 $provider");
+    $agg->record->[0]->row->policy_evaluated->{reason} = [ { type => 'other', comment => "\xE9\x{1F4E7}" } ];
+    my $rid = $sql->save_aggregate($agg);
+    is_deeply( stored_rows($rid), ['xn--bcher-kva.example'], "an IDN is stored in an ASCII column ($provider)" );
+    is( $sql->query( 'SELECT a.org_name FROM report r JOIN author a ON a.id=r.author_id WHERE r.id=?', [$rid] )->[0]{org_name},
+        "Soci?t? $provider", "and a name ($provider)" );
+    is( $sql->_storable( report_record_reason => comment => "\xE9\x{1F4E7}" ), "\xE9?", "and a comment in a 3 byte one ($provider)" );
+    $sql->delete_report($rid);
+}
+
+sub test_older_columns {
+    my ($provider) = @_;
+    $sql->_column_width( report_record => 'count' );
+    {
+        local $sql->{_column_info}{report_record}{count} = { type => 'tinyint(3) unsigned' };
+        stderr_like { is( $sql->_storable( report_record => count => 300 ), 255, "a count fits its column ($provider)" ) }
+            qr/count.* 300 .*255/, "which is told ($provider)";
+    }
+
+    delete $sql->{_reason_types};
+    my $query = \&Mail::DMARC::Report::Store::SQL::query;
+    no warnings 'redefine';
+    local *Mail::DMARC::Report::Store::SQL::query = sub {
+        die "no such table\n" if $_[1] =~ /fk_disposition_reason/;
+        return $query->(@_);
+    };
+    my $agg = received_aggregate( "no-fk-$provider", [ '192.0.2.1', 'ok.example' ] );
+    $agg->record->[0]->row->policy_evaluated->{reason} = [ { type => 'other', comment => '' } ];
+    my $rid;
+    lives_ok { $rid = $sql->save_aggregate($agg) } "a database without fk_disposition_reason is usable ($provider)";
+    $sql->delete_report($rid) if $rid;
+    delete $sql->{_reason_types};
+}
+
+sub test_octets_of_config {
+    my ($provider) = @_;
+    my $name = "M\xC3\xBCller $provider";    # Config::Tiny does not decode the file
+    local $sql->config->{organization}{org_name} = $name;
+    my $agg = received_aggregate( "octets-$provider", [ '192.0.2.1', 'ok.example' ] );
+    $agg->metadata->org_name($name);
+    my $rid = $sql->save_aggregate($agg);
+    my $id  = $sql->get_author_id( $agg->metadata );
+    $agg->metadata->org_name("M\xFCller $provider");
+    is( $sql->get_author_id( $agg->metadata ), $id, "UTF-8 octets are the same name as its characters ($provider)" );
+    is( scalar @{ $sql->get_report( reports => 'outgoing' )->{data} }, 1, "and known as our own ($provider)" );
+    $sql->delete_report($rid);
+}
+
+sub test_octets_of_domains {
+    my ($provider) = @_;
+    my $octets = "voil\xC3\xA0.example";
+    my $agg    = received_aggregate( "idn-octets-$provider", [ '192.0.2.1', 'ok.example' ] );
+    my $rec    = $agg->record->[0];
+    $rec->identifiers->envelope_from($octets);
+    $rec->auth_results->spf( { domain => $octets, scope => 'mfrom', result => 'pass' } );
+    $rec->auth_results->dkim( { domain => $octets, selector => 's', result => 'pass' } );
+    my $rid = $sql->save_aggregate($agg);
+    my $row = $sql->query( 'SELECT id,envelope_from_did FROM report_record WHERE report_id=?', [$rid] )->[0];
+    ok( $row->{envelope_from_did}, "an IDN in octets is a known envelope_from ($provider)" );
+    is( scalar @{ $sql->get_row_spf( $row->{id} ) }, 1, "has its SPF result ($provider)" );
+    is( scalar @{ $sql->get_row_dkim( $row->{id} ) }, 1, "and its DKIM result ($provider)" );
+    $sql->delete_report($rid);
+}
+
+sub test_is_available {
+    my ($provider) = @_;
+    ok( $sql->is_available, "the store is available ($provider)" );
+    local $sql->config->{report_store}{dsn} = 'dbi:NoSuchDriver:mysql,SQLite,Pg';
+    local $sql->{dbix};
+    delete $sql->{dbix};
+    ok( !$sql->is_available, "and is known not to be in an outage ($provider)" );
+}
+
+# The database must never refuse a value, as its errors are taken for outages
+sub test_any_value_is_storable {
+    my ($provider) = @_;
+    my @hostile = (
+        undef, '', ' ', '0', -1, 'NaN', '1e9', 300, 70_000, 2_147_483_647, 99999999999, "caf\xE9", "\x{1F4E7}", "\x{D800}", "\x{FFFF}",
+        "\xED\xA1\xA1.com", "\xF4\x90\x80\x80.com", "\xC3\xA0.com", "\0", "a\0b", "\e[2J", "\xFF\xFE", "'\"\\;--", 'x' x 70_000, "\x{1F4E7}" x 70_000,
+    );
+    my @refused;
+    my $save = sub {
+        my ( $where, $change ) = @_;
+        my $agg = received_aggregate( "hostile-$provider", [ '192.0.2.1', 'ok.example' ] );
+        my $rec = $agg->record->[0];
+        $rec->{auth_results} = Mail::DMARC::Report::Aggregate::Record::Auth_Results->new;
+        $rec->{auth_results}{spf}  = [ { domain => 'ok.example', scope => 'mfrom', result => 'pass' } ];
+        $rec->{auth_results}{dkim} = [ { domain => 'ok.example', selector => 's', result => 'pass', human_result => 'h' } ];
+        $rec->row->policy_evaluated->{reason} = [ { type => 'other', comment => 'c' } ];
+        $change->( $agg, $rec );
+        local $SIG{__WARN__} = sub { };
+        return if !eval { $sql->check_aggregate($agg); 1 };
+        my $rid = eval { $sql->save_aggregate($agg) };
+        push @refused, "$where: " . substr( $@, 0, 300 ) if !$rid;
+        $sql->delete_report($rid) if $rid;
+    };
+    foreach my $i ( 0 .. $#hostile ) {
+        my $v = $hostile[$i];
+        foreach my $f (qw/ org_name email extra_contact_info uuid begin end /) {
+            $save->( "metadata $f $i", sub { $_[0]->metadata->{$f} = $v } );
+        }
+        foreach my $f (qw/ domain adkim aspf p sp np pct rua fo t discovery_method /) {
+            $save->( "policy $f $i", sub { $_[0]->policy_published->{$f} = $v } );
+        }
+        $save->( "row $i", sub { $_[1]->row->{count} = $v } );
+        $save->( "ip $i",  sub { $_[1]->row->{source_ip} = $v } );
+        foreach my $f (qw/ header_from envelope_to envelope_from /) {
+            $save->( "identifier $f $i", sub { $_[1]->identifiers->{$f} = $v } );
+        }
+        $save->( "evaluated $i", sub { my $e = $_[1]->row->policy_evaluated; $e->{$_} = $v foreach qw/ disposition dkim spf / } );
+        $save->( "reason $i", sub { $_[1]->row->policy_evaluated->{reason} = [ { type => $v, comment => $v } ] } );
+        foreach my $kind (qw/ spf dkim /) {
+            foreach my $f (qw/ domain scope result selector human_result /) {
+                $save->( "$kind $f $i", sub { $_[1]->{auth_results}{$kind}[0]{$f} = $v } );
+            }
+        }
+    }
+    is_deeply( \@refused, [], "a report that passes check_aggregate is never refused ($provider)" );
+}
+
+sub test_reports_without_id {
+    my ($provider) = @_;
+    my @rids = map { $sql->save_aggregate( received_aggregate('') ) } 1 .. 2;
+    isnt( $rids[0], $rids[1], "reports without an ID are not taken for each other ($provider)" );
+    $sql->delete_report($_) foreach @rids;
+}
+
+# DBD::mysql 4 reopens a handle that was closed by disconnect
+sub lose_connection {
+    my ($provider) = @_;
+    my $dbh = $sql->dbix->dbh;
+    return $dbh->disconnect if $provider ne 'MySQL';
+    return $dbh->clone->do("KILL $dbh->{mysql_thread_id}");
+}
+
+sub test_reconnect {
+    my ($provider) = @_;
+    lose_connection($provider);
+    dies_ok { $sql->query('SELECT id FROM report') } "a lost connection fails one query ($provider)";
+    lives_ok { $sql->query('SELECT id FROM report') } "and is replaced for the next ($provider)";
+
+    lose_connection($provider);
+    $sql->{_used_at} = 0;
+    lives_ok { $sql->query('SELECT id FROM report') } "an idle connection is checked before use ($provider)";
 }
 
 sub test_warn_if_schema_outdated {

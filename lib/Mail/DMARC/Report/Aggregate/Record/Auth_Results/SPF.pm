@@ -1,5 +1,5 @@
 package Mail::DMARC::Report::Aggregate::Record::Auth_Results::SPF;
-our $VERSION = '2.20261229';
+our $VERSION = '2.20261230';
 use strict;
 use warnings;
 use feature 'signatures';
@@ -44,12 +44,15 @@ sub scope( $self, $value = undef ) {
     return $self->{scope} = $value;
 }
 
+my %IS_FIELD = map { $_ => 1 } qw/ domain scope result /;
+
 sub _from_hash( $self, %args ) {
 
     foreach my $key ( keys %args ) {
 
         # scope is frequently absent on received reports
         next if ( $key eq 'scope' && !$args{$key} );
+        croak "invalid SPF field: $key" if !$IS_FIELD{$key};
         $self->$key( $args{$key} );
     }
 
@@ -68,13 +71,13 @@ sub is_valid($self) {
         if ( $f ne 'scope' ) {
 
             # quite a few DMARC reporters don't include scope
-            warn "SPF $f is required but missing!\n";
+            $self->warn_line("SPF $f is required but missing!");
         }
         return 0;
     }
 
     if ( $self->{result} =~ /^pass$/i && !$self->{domain} ) {
-        warn "SPF pass MUST include the RFC5321.MailFrom domain!\n";
+        $self->warn_line('SPF pass MUST include the RFC5321.MailFrom domain!');
         return 0;
     }
 
@@ -93,7 +96,7 @@ Mail::DMARC::Report::Aggregate::Record::Auth_Results::SPF - auth_results/spf sec
 
 =head1 VERSION
 
-version 2.20261229
+version 2.20261230
 
 =head1 AUTHORS
 

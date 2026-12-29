@@ -1,5 +1,5 @@
 package Mail::DMARC::HTTP;
-our $VERSION = '2.20261229';
+our $VERSION = '2.20261230';
 use strict;
 use warnings;
 use feature 'signatures';
@@ -53,7 +53,7 @@ sub dmarc_httpd( $self, $http_report ) {
 sub dmarc_dispatch($self) {
     my $path = $self->{request_info}{request_path};
     if ($path) {
-        warn "path: $path\n";
+        Mail::DMARC::Base->warn_line("path: $path");
 
         # Parse QUERY_STRING once here via URI (not CGI->new->Vars) to avoid
         # CGI.pm state issues in persistent Net::Server::HTTP processes.
@@ -103,7 +103,7 @@ my $BYTE_COUNT       = qr/^[1-9][0-9]*$/;
 sub warn_unusable_post_max() {
     my $max = $report->config->{http}{post_max};
     return if !defined $max || $max eq '' || $max =~ $BYTE_COUNT;
-    warn "post_max '$max' is not a byte count; using " . post_max() . "\n";
+    Mail::DMARC::Base->warn_line( "post_max '$max' is not a byte count; using " . post_max() );
     return;
 }
 
@@ -149,6 +149,9 @@ sub read_post_body() {
     return $body;
 }
 
+my @VALIDATOR_FIELDS = qw/ source_ip envelope_to envelope_from header_from
+    header_from_raw dkim spf /;
+
 sub serve_validator( $post = undef, $resolver = undef ) {
     my $too_large;
     if ( !defined $post ) {    # passed in for testing
@@ -173,12 +176,13 @@ sub serve_validator( $post = undef, $resolver = undef ) {
         return return_json_error($error);
     }
 
-    if ( !$input || !ref $input ) {
+    if ( 'HASH' ne ref $input ) {
         return return_json_error("invalid request $post");
     }
 
     try {
-        $dmpp = Mail::DMARC::PurePerl->new(%$input);
+        $dmpp = Mail::DMARC::PurePerl->new( map { $_ => $input->{$_} }
+                grep { exists $input->{$_} } @VALIDATOR_FIELDS );
     }
     catch ($error) {
         return return_json_error($error);
@@ -326,44 +330,73 @@ sub report_json_agg( $method, $vars ) {
         return return_json_error("report store does not support $method");
     }
 
-    my $data;
-    try {
-        $data = $backend->$method( agg_params($vars) );
-    }
-    catch ($error) {
-        print "Content-Type: application/json\n\n";
-        return return_json_error("$error");
-    }
-
-    return serve_json($data);
+    return serve_store_json( sub ($store) { $store->$method( agg_params($vars) ) } );
 }
 
 sub report_json_domains($vars) {
-    my $data;
     my @args;
     push @args, reports => $vars->{reports}
         if defined $vars->{reports} && $AGG_REPORT_KINDS{ $vars->{reports} };
+    return serve_store_json( sub ($store) { $store->get_report_domains(@args) } );
+}
+
+my $MAX_REPORTS     = 1000;
+my $MAX_REPORT_ROWS = 5000;
+
+my @REPORT_INT_PARAMS = qw/ since until start length summary /;
+my @REPORT_STR_PARAMS = qw/ search_domain search_author sort_col sort_dir
+    r.id a.org_name fd.domain r.begin r.end /;
+
+my %IS_SORT_COL = map { $_ => 1 } qw/ r.id a.org_name fd.domain r.begin r.end /;
+
+sub report_params($vars) {
+    my %args;
+    foreach my $param (@REPORT_INT_PARAMS) {
+        next if ( $vars->{$param} // '' ) !~ /\A-?[0-9]{1,12}\z/x;
+        $args{$param} = 0 + $vars->{$param};
+    }
+    foreach my $param (@REPORT_STR_PARAMS) {
+        next if !defined $vars->{$param} || length $vars->{$param} > 253;
+        $args{$param} = $vars->{$param};
+    }
+    $args{reports} = $vars->{reports}
+        if defined $vars->{reports} && $AGG_REPORT_KINDS{ $vars->{reports} };
+
+    $args{start} = 0 if defined $args{start} && $args{start} < 0;
+    $args{length} = $MAX_REPORTS
+        if !$args{length} || $args{length} < 0 || $args{length} > $MAX_REPORTS;
+    @args{qw/ sort_col sort_dir /} = qw/ r.id desc / if !$IS_SORT_COL{ $args{sort_col} // '' };
+    $args{sort_dir} = 'asc' eq lc( $args{sort_dir} // '' ) ? 'asc' : 'desc';
+    return %args;
+}
+
+sub serve_store_json($get) {
+    my $data;
     try {
-        $data = $report->store->backend->get_report_domains(@args);
+        $data = $get->( $report->store->backend );
     }
     catch ($error) {
         print "Content-Type: application/json\n\n";
-        return return_json_error("$error");
-    }
 
+        # a database error can hold its DSN, user and paths
+        my ($bad_request) = $error =~ /\A((?:missing|invalid)[ ][\w ]+)/;
+        $report->warn_line("report store: $error") if !$bad_request;
+        return return_json_error( $bad_request // 'report store unavailable' );
+    }
     return serve_json($data);
 }
 
 sub report_json_report($vars) {
-    my %args = %$vars;
-    delete $args{reports}
-        if defined $args{reports} && !$AGG_REPORT_KINDS{ $args{reports} };
-    return serve_json( $report->store->backend->get_report(%args) );
+    return serve_store_json( sub ($store) { $store->get_report( report_params($vars) ) } );
 }
 
 sub report_json_rr($vars) {
-    return serve_json(
-        $report->store->backend->get_rr( rid => $vars->{rid} ) );
+    return serve_store_json(
+        sub ($store) {
+            die "invalid report ID\n" if ( $vars->{rid} // '' ) !~ /\A[0-9]{1,18}\z/;    ## no critic (Carp)
+            $store->get_rr( rid => $vars->{rid}, limit => $MAX_REPORT_ROWS );
+        }
+    );
 }
 
 1;
@@ -378,7 +411,7 @@ Mail::DMARC::HTTP - view stored reports via HTTP
 
 =head1 VERSION
 
-version 2.20261229
+version 2.20261230
 
 =head1 SYNOPSIS
 

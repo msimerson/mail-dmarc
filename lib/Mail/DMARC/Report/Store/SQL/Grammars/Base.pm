@@ -1,5 +1,5 @@
 package Mail::DMARC::Report::Store::SQL::Grammars::Base;
-our $VERSION = '2.20261229';
+our $VERSION = '2.20261230';
 use strict;
 use warnings;
 use feature 'signatures';
@@ -50,16 +50,8 @@ sub select_domain_id {
     return 'SELECT id FROM domain WHERE domain=?';
 }
 
-sub insert_domain {
-    return 'INSERT INTO domain (domain) VALUES (?)';
-}
-
 sub select_author_id {
     return 'SELECT id FROM author WHERE org_name=?';
-}
-
-sub insert_author {
-    return 'INSERT INTO author (org_name,email,extra_contact) VALUES (?,?,?)';
 }
 
 sub select_report_id($self) {
@@ -70,13 +62,8 @@ sub select_report_id($self) {
 
 sub select_id_with_end($self) {
     my $end = $self->end_column;
-    return "SELECT id FROM report WHERE from_domain_id=? AND $end > ? AND author_id=?";
-}
-
-sub insert_report($self) {
-    my $end = $self->end_column;
     return
-        "INSERT INTO report (from_domain_id, begin, $end, author_id, uuid) VALUES (?,?,?,?,?)";
+        "SELECT id FROM report WHERE from_domain_id=? AND $end > ? AND author_id=? AND uuid IS NULL";
 }
 
 sub order_by( $self, $arg, $order ) {
@@ -118,6 +105,7 @@ LEFT JOIN author a  ON r.author_id=a.id
 LEFT JOIN domain fd ON r.from_domain_id=fd.id
 WHERE rr.count IS NULL
   AND rr.report_id IS NOT NULL
+  AND r.uuid IS NULL
   AND r.end < ?
 GROUP BY r.id, r.begin, r.end, a.org_name, fd.domain
 ORDER BY r.id ASC
@@ -206,51 +194,19 @@ EO_SQL
         ;
 }
 
-sub insert_error( $self, $which ) {
-    if ( $which == 0 ) {
-        my $end = $self->end_column;
-        return "UPDATE report SET $end=? WHERE id=?";
-    }
-    else {
-        return 'INSERT INTO report_error (report_id, error) VALUES (?,?)';
-    }
+sub count_errors {
+    return 'SELECT COUNT(*) AS failures FROM report_error WHERE report_id=?';
 }
 
-sub insert_rr_reason {
-    return
-        'INSERT INTO report_record_reason (report_record_id, type, comment) VALUES (?,?,?)';
-}
-
-sub insert_rr_dkim( $self, $fields ) {
-    my $fields_str = join ', ', @$fields;
-    return <<"EO_DKIM"
-INSERT INTO report_record_dkim
-    (report_record_id, $fields_str)
-VALUES (??)
-EO_DKIM
-        ;
-}
-
-sub insert_rr_spf( $self, $fields ) {
-    my $fields_str = join ', ', @$fields;
-    return
-        "INSERT INTO report_record_spf (report_record_id, $fields_str) VALUES(??)";
-}
-
-sub insert_rr($self) {
-    my $ip = $self->ip_column('?');
-    return <<"EO_ROW_INSERT"
-INSERT INTO report_record
-   (report_id, source_ip, count, header_from_did, envelope_to_did, envelope_from_did,
-    disposition, dkim, spf)
-   VALUES (?, $ip, ?, ?, ?, ?, ?, ?, ?)
-EO_ROW_INSERT
-        ;
+# undef where columns hold any text
+sub select_columns {
+    return;
 }
 
 sub insert_into( $self, $table, $cols ) {
     my $columns = join ', ', map { $_ eq 'end' ? $self->end_column : $_ } @$cols;
-    return "INSERT INTO $table ($columns) VALUES (??)";
+    my $values  = join ', ', map { $_ eq 'source_ip' ? $self->ip_column('?') : '?' } @$cols;
+    return "INSERT INTO $table ($columns) VALUES ($values)";
 }
 
 # Aggregate queries for the report views. Every one of these is scoped by a
@@ -442,7 +398,7 @@ Mail::DMARC::Report::Store::SQL::Grammars::Base - SQL shared by the MySQL, Postg
 
 =head1 VERSION
 
-version 2.20261229
+version 2.20261230
 
 =head1 DESCRIPTION
 

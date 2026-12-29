@@ -4,7 +4,7 @@ use warnings;
 use feature 'signatures';
 no warnings 'experimental::args_array_with_signatures';    ## no critic (ProhibitNoWarnings)
 
-our $VERSION = '2.20261229';
+our $VERSION = '2.20261230';
 
 use Carp;
 our $psl_loads = 0;
@@ -15,6 +15,10 @@ require Mail::DMARC::Result;
 require Mail::DMARC::Report::Aggregate::Record;
 require Mail::DMARC::Report::Aggregate::Record::Auth_Results::SPF;
 require Mail::DMARC::Report::Aggregate::Record::Auth_Results::DKIM;
+
+my %IS_SETTER = map { $_ => 1 } qw/ config verbose source_ip envelope_to
+    envelope_from header_from header_from_raw sender local_policy dkim spf policy
+    is_subdomain /;
 
 sub new( $class, @args ) {
     croak "invalid args" if @args % 2;
@@ -28,7 +32,9 @@ sub new( $class, @args ) {
     } keys %args;
 
     foreach my $key (@keys) {
-        if ( $self->can($key) ) {
+        croak "invalid argument: $key"
+            if !$IS_SETTER{$key} && __PACKAGE__->can($key);
+        if ( $self->can($key) ) {    # a field here, or a subclass's own
             $self->$key( $args{$key} );
         }
         else {
@@ -67,7 +73,7 @@ sub header_from_raw( $self, $val = undef ) {
     return $self->{header_from_raw} if @_ == 1;
 
     #croak "invalid header_from_raw: $val" if 'from:' ne lc substr($val, 0, 5);
-    return $self->{header_from_raw} = lc $val;
+    return $self->{header_from_raw} = $val;
 }
 
 sub sender( $self, $val = undef ) {
@@ -296,12 +302,24 @@ sub dkim_for_report($self) {
         $rank{$sig}
             = ( 'pass' ne lc( $sig->{result} // '' ) || $dom eq '' ) ? 3
             : $dom eq $from                                         ? 0
-            : $self->get_organizational_domain($dom) eq $from_org   ? 1
+            : $self->is_within_org( $dom, $from_org )               ? 1
             :                                                         2;
     }
     my @ordered = sort { $rank{$a} <=> $rank{$b} } @sigs;
     $#ordered = 99 if @ordered > 100;
     return \@ordered;
+}
+
+# An organizational domain is the name itself or a parent of it, so any other
+# name is ruled out without the DNS queries of a tree walk
+sub is_within_org( $self, $dom, $org ) {
+    $dom = $self->normalize_domain($dom);
+    return 0 if !_is_name_within( $dom, $org );
+    return $self->get_organizational_domain($dom) eq $org ? 1 : 0;
+}
+
+sub _is_name_within( $dom, $org ) {
+    return $dom eq $org || $dom =~ /\.\Q$org\E\z/;
 }
 
 sub init($self) {
@@ -329,7 +347,7 @@ Mail::DMARC - Perl implementation of DMARC
 
 =head1 VERSION
 
-version 2.20261229
+version 2.20261230
 
 =head1 SYNOPSIS
 

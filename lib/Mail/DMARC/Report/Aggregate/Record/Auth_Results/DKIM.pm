@@ -1,5 +1,5 @@
 package Mail::DMARC::Report::Aggregate::Record::Auth_Results::DKIM;
-our $VERSION = '2.20261229';
+our $VERSION = '2.20261230';
 use strict;
 use warnings;
 use feature 'signatures';
@@ -49,9 +49,12 @@ sub human_result( $self, $value = undef ) {
     return $self->{human_result} = $value;
 }
 
+my %IS_FIELD = map { $_ => 1 } qw/ domain selector result human_result /;
+
 sub _from_hash( $self, %args ) {
 
     foreach my $key ( keys %args ) {
+        croak "invalid DKIM field: $key" if !$IS_FIELD{$key};
         $self->$key( $args{$key} );
     }
 
@@ -85,7 +88,7 @@ Mail::DMARC::Report::Aggregate::Record::Auth_Results::DKIM - auth_results/dkim s
 
 =head1 VERSION
 
-version 2.20261229
+version 2.20261230
 
 =head1 AUTHORS
 

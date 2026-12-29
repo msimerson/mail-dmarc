@@ -4,7 +4,7 @@ use warnings;
 use feature 'signatures';
 no warnings 'experimental::args_array_with_signatures';    ## no critic (ProhibitNoWarnings)
 
-our $VERSION = '2.20261229';
+our $VERSION = '2.20261230';
 
 use Carp;
 use Config::Tiny;
@@ -14,6 +14,7 @@ use IO::File;
 use Net::DNS::Resolver;
 use Socket;
 require URI::_idna;
+use XML::LibXML;
 
 sub new( $class, @args ) {
     croak "invalid args" if @args % 2 != 0;
@@ -47,7 +48,7 @@ sub get_prefix( $self, $subdir = undef ) {
 
 sub get_sharefile( $self, $file ) {
     my $match = File::ShareDir::dist_file( 'Mail-DMARC', $file );
-    print "using $match for $file\n" if $self->verbose;
+    $self->progress("using $match for $file");
     return $match;
 }
 
@@ -71,7 +72,7 @@ sub get_config( $self, $file = undef ) {
 
     # once per process: a mail filter that makes a new object for each
     # message would otherwise log this for every message
-    carp "no mail-dmarc.ini found; using bundled defaults"
+    $self->carp_line('no mail-dmarc.ini found; using bundled defaults')
         if !$Mail::DMARC::Base::_warned_no_ini++;
     return Config::Tiny->read( $self->get_sharefile('mail-dmarc.ini') );
 }
@@ -170,8 +171,23 @@ sub update_psl_file( $self, $dryrun = undef ) {
         return;
     }
 
-    my $response = HTTP::Tiny->new->mirror( $url, $psl_file );
+    # mirror() asks for a newer list than the file it is given, by its mtime
+    my $new = "$psl_file.new";
+    open my $fh, '>', $new or die "Cannot write $new: $!\n";
+    close $fh;
+    my $mtime = ( stat $psl_file )[9];
+    utime $mtime, $mtime, $new;
+
+    my $response = HTTP::Tiny->new( verify_SSL => 1 )->mirror( $url, $new );
     my $content  = $response->{'content'};
+    if ( $response->{'success'} && $response->{'status'} ne '304' ) {
+        if ( !$self->is_suffix_list( $self->slurp($new) ) ) {
+            unlink $new;
+            die "The download from $url is not a Public Suffix List\n";
+        }
+        rename $new, $psl_file or die "Cannot replace $psl_file: $!\n";
+    }
+    unlink $new;
     if ( !$response->{'success'} ) {
         my $status = $response->{'status'};
         die
@@ -188,17 +204,26 @@ sub update_psl_file( $self, $dryrun = undef ) {
     return;
 }
 
+# A captive portal's page or a cut off download would make every domain invalid
+sub is_suffix_list( $self, $text ) {
+    return 0 if $text !~ /^\/\/ ===BEGIN ICANN DOMAINS===/m;
+    return 0 if $text !~ /^\/\/ ===END ICANN DOMAINS===/m;
+    return 0 if $text !~ /^com$/m;
+    my $entries = () = $text =~ /^[^\/\s]/mg;
+    return $entries > 1000 ? 1 : 0;
+}
+
 sub find_psl_file($self) {
     my $file
         = $self->config->{dns}{public_suffix_list} || 'share/public_suffix_list';
     if ( $file =~ /^\// && -f $file && -r $file ) {
-        print "using $file for Public Suffix List\n" if $self->verbose;
+        $self->progress("using $file for Public Suffix List");
         return $file;
     }
 
     foreach my $path ( $self->get_prefix($file) ) {
         if ( -f $path && -r $path ) {
-            print "using $path for Public Suffix List\n" if $self->verbose;
+            $self->progress("using $path for Public Suffix List");
             return $path;
         }
     }
@@ -282,7 +307,7 @@ sub to_ascii_domain( $self, $domain ) {
 
     # RFC 8616 §6: U-labels become A-labels
     my @ascii_labels = map {
-        if (/[^\x00-\x7F]/) {
+        if ( /[^\x00-\x7F]/ && length $_ <= 63 ) {
             my $ascii = eval { URI::_idna::encode($_) };
             $ascii // $_;
         }
@@ -303,9 +328,10 @@ sub is_valid_ip( $self, $ip ) {
 # RFC 1101
 my $dotted_quad = qr/(?:25[0-5]|2[0-4][0-9]|[0-1]?[0-9]{1,2})/;
 my $not_an_ip   = qr/(?!(?:$dotted_quad[.]$dotted_quad[.]$dotted_quad[.]$dotted_quad)(?:[.]|$))/;
-my $host_label  = qr/$not_an_ip[A-Za-z0-9](?:[-A-Za-z0-9]{0,61}[A-Za-z0-9])?/;
+my $host_label  = qr/$not_an_ip[A-Za-z0-9_](?:[-A-Za-z0-9_]{0,61}[A-Za-z0-9_])?/;
 
 sub is_valid_domain( $self, $domain ) {
+    return 0 if length $domain > 253;
     return 0 if $domain !~ /^$host_label(?:\.$host_label)*$/x;
     my $tld = ( split /\./, $domain )[-1];
     return 1 if $self->is_public_suffix($tld);
@@ -320,7 +346,7 @@ sub is_valid_domain( $self, $domain ) {
 sub is_valid_spf_scope( $self, $scope ) {
     return           if !defined $scope;
     return lc $scope if grep { lc $scope eq $_ } qw/ mfrom helo /;
-    carp "$scope is not a valid SPF scope";
+    $self->carp_line("$scope is not a valid SPF scope");
     return;
 }
 
@@ -329,7 +355,7 @@ sub is_valid_spf_result( $self, $result ) {
     return 1
         if grep { lc $result eq $_ }
         qw/ fail neutral none pass permerror softfail temperror /;
-    carp "$result is not a valid SPF result";
+    $self->carp_line("$result is not a valid SPF result");
     return;
 }
 
@@ -338,6 +364,36 @@ sub slurp( $self, $file ) {
     my $contents = do { local $/; <$FH> };    ## no critic (Local)
     close $FH;
     return $contents;
+}
+
+# Untrusted text must not start a log line of its own
+sub one_line( $self, $text ) {
+    $text =~ s/(?<!\s)\s+\z//;
+    $text =~ tr/\x00-\x1F\x7F-\x9F/ /;
+    return $text;
+}
+
+# Every warning is made by these two, and every progress message by the third,
+# as nearly all of them can quote a message, a report or a remote server.
+sub warn_line( $self, @lines ) {
+    warn join( "\n\t", map { $self->one_line($_) } @lines ) . "\n";    ## no critic (Carp)
+    return;
+}
+
+sub carp_line( $self, $text ) {
+    carp $self->one_line($text);
+    return;
+}
+
+sub progress( $self, $text ) {
+    print $self->one_line($text) . "\n" if $self->verbose;
+    return;
+}
+
+# Drops the control characters that XML cannot represent even when escaped
+sub xml_element( $self, $name, $text ) {
+    $text =~ s/[^\x09\x0A\x0D\x20-\x{D7FF}\x{E000}-\x{FFFD}\x{10000}-\x{10FFFF}]//g;
+    return "<$name>" . XML::LibXML::Text->new($text)->toString() . "</$name>\n";
 }
 
 sub verbose( $self, $val = undef ) {
@@ -357,7 +413,7 @@ Mail::DMARC::Base - DMARC utility functions
 
 =head1 VERSION
 
-version 2.20261229
+version 2.20261230
 
 =head1 METHODS
 

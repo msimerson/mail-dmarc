@@ -1,5 +1,5 @@
 package Mail::DMARC::Report::Store;
-our $VERSION = '2.20261229';
+our $VERSION = '2.20261230';
 use strict;
 use warnings;
 use feature 'signatures';
@@ -13,6 +13,10 @@ use parent 'Mail::DMARC::Base';
 
 sub delete_report( $self, @args ) {
     return $self->backend->delete_report(@args);
+}
+
+sub delivery_failures( $self, @args ) {
+    return $self->backend->delivery_failures(@args);
 }
 
 sub error( $self, @args ) {
@@ -60,7 +64,7 @@ Mail::DMARC::Report::Store - persistent storage broker for reports
 
 =head1 VERSION
 
-version 2.20261229
+version 2.20261230
 
 =head1 SYNOPSIS
 

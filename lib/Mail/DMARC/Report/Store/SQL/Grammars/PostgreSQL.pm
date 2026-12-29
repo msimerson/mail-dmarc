@@ -1,5 +1,5 @@
 package Mail::DMARC::Report::Store::SQL::Grammars::PostgreSQL;
-our $VERSION = '2.20261229';
+our $VERSION = '2.20261230';
 use strict;
 use warnings;
 use feature 'signatures';
@@ -11,6 +11,16 @@ sub language {
 
 sub dsn {
     return 'Pg';
+}
+
+sub select_columns {
+    return <<'EO_WIDTHS'
+SELECT column_name AS name, character_maximum_length AS width,
+    (SELECT 'pg_' || pg_encoding_to_char(encoding) FROM pg_database WHERE datname = current_database()) AS charset
+FROM information_schema.columns
+WHERE table_schema = current_schema() AND table_name = ?
+EO_WIDTHS
+        ;
 }
 
 sub select_index_names {
@@ -33,7 +43,7 @@ Mail::DMARC::Report::Store::SQL::Grammars::PostgreSQL - Grammar for working with
 
 =head1 VERSION
 
-version 2.20261229
+version 2.20261230
 
 =head1 SYPNOSIS
 

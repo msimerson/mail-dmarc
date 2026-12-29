@@ -50,6 +50,10 @@ Tool-specific instruction files should defer to this file.
 - Reuse existing helpers in `Mail::DMARC::Base` for config loading, DNS, IP/domain validation, and PSL handling.
 - When adding configuration options, wire them through `mail-dmarc.ini` conventions and ensure defaults/fallbacks remain safe.
 - When touching report persistence, keep SQLite/MySQL/PostgreSQL behavior aligned.
+- Mail, reports, DNS and remote servers are untrusted. Rather than handle one bad value, use the one place that handles them all:
+  - `Store::SQL::_insert` is the only INSERT. It makes values fit, so any database error is an outage.
+  - `warn_line`, `carp_line` and `progress` in `Mail::DMARC::Base` are the only ways to log or print text.
+  - `PurePerl::_walk` returns a policy lookup's error with its result. Do not keep errors elsewhere.
 
 ## Testing expectations
 

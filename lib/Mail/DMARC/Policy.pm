@@ -4,7 +4,7 @@ use warnings;
 use feature 'signatures';
 no warnings 'experimental::args_array_with_signatures';    ## no critic (ProhibitNoWarnings)
 
-our $VERSION = '2.20261229';
+our $VERSION = '2.20261230';
 
 use Carp;
 
@@ -28,6 +28,8 @@ sub new( $class, @args ) {
     return bless $policy, $package;
 }
 
+my %IS_TAG = map { $_ => 1 } qw/ v p sp np adkim aspf t psd fo rua ruf rf ri pct /;
+
 sub parse( $self, $str, @junk ) {
     croak "invalid parse request" if @junk;
     my $cleaned = $str;
@@ -43,7 +45,7 @@ sub parse( $self, $str, @junk ) {
 
         # fo:0 and sp-none are common typos (#39); RFC 9989 4.8 discards the rest
         my ( $tag, $value ) = split /=|:|-/, $tv, 2;
-        next if !defined $value || $value eq '' || $tag !~ /^[a-z]+$/i;
+        next if !defined $value || $value eq '' || !$IS_TAG{ lc $tag };
         $policy{ lc $tag } = $value;
     }
 
@@ -244,7 +246,7 @@ Mail::DMARC::Policy - a DMARC policy in object format
 
 =head1 VERSION
 
-version 2.20261229
+version 2.20261230
 
 =head1 SYNOPSIS
 

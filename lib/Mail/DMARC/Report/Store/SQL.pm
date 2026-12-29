@@ -1,5 +1,5 @@
 package Mail::DMARC::Report::Store::SQL;
-our $VERSION = '2.20261229';
+our $VERSION = '2.20261230';
 use strict;
 use warnings;
 use feature 'signatures';
@@ -9,6 +9,8 @@ no warnings 'experimental::try';    ## no critic (ProhibitNoWarnings)
 use Carp;
 use Data::Dumper;
 use DBIx::Simple;
+use Digest::MD5 qw(md5_hex);
+use Encode ();
 use File::ShareDir;
 
 use Mail::DMARC::Report::Store::SQL::Grammars::MySQL;
@@ -53,19 +55,54 @@ sub _explains_forwarding($reason) {
     return 0;
 }
 
-sub save_aggregate( $self, $agg ) {
+# After a failed save: whether another report could be stored now
+sub is_available($self) {
+    my $is_available = 0;
+    try { $is_available = 1 if $self->dbix->dbh->ping }
+    catch ($e) { };
+    return $is_available;
+}
 
-    $self->db_connect();
-
+# Croaks if the report itself cannot be stored, without using the database. So
+# when this passes and save_aggregate fails, saving the report again may work.
+sub check_aggregate( $self, $agg ) {
     croak "policy_published must be a Mail::DMARC::Policy object"
         if 'Mail::DMARC::Policy' ne ref $agg->policy_published;
 
-    #warn Dumper($meta); ## no critic (Carp)
     foreach my $f (qw/ org_name email begin end /) {
         croak "meta field $f required" if !$agg->metadata->$f;
     }
+    foreach my $f (qw/ begin end /) {
+        croak "meta field $f is not a time" if !defined _whole_number( $agg->metadata->$f );
+    }
+    croak "invalid policy domain" if !_is_storable_domain( $agg->policy_published->domain );
+    return;
+}
 
-    local $self->{_resolved} = $self->_resolve_ids($agg);
+sub _check_record( $self, $rec ) {
+    $self->any_inet_pton( $rec->row->source_ip );
+    croak "invalid count"
+        if defined $rec->row->{count} && !defined _whole_number( $rec->row->{count} );
+    croak "invalid header_from" if !_is_storable_domain( $rec->identifiers->header_from );
+    return;
+}
+
+sub save_aggregate( $self, $agg ) {
+    $self->check_aggregate($agg);
+    $self->db_connect();
+
+    my @records;
+    foreach my $rec ( @{ $agg->record || [] } ) {
+        try {
+            $self->_check_record($rec);
+            push @records, $rec;
+        }
+        catch ($e) {
+            $self->warn_line( 'skipped a record from ' . ( $rec->row->source_ip // '' ) . ": $e" );
+        }
+    }
+
+    local $self->{_resolved} = $self->_resolve_ids( $agg, \@records );
     return $self->in_transaction(
         sub {
             my ( $rid, $stored ) = $self->_report_id($agg);
@@ -73,17 +110,12 @@ sub save_aggregate( $self, $agg ) {
 
             # a reporter's report ID names one report, so a second delivery of
             # it would count every message twice
-            return $rid if $stored && $agg->metadata->uuid;
+            return $rid if $stored && length( $agg->metadata->uuid // '' );
 
             # on 6/8/2013, Microsoft spat out a bunch of reports with zero records.
-            if ( !$agg->record ) {
-                warn "\ta report with ZERO records! Illegal.\n";    ## no critic (Carp)
-                return $rid;
-            }
+            $self->warn_line('a report with ZERO records! Illegal.') if !$agg->record;
 
-            foreach my $rec ( @{ $agg->record } ) {
-                $self->_insert_record_or_skip( $rid, $rec );
-            }
+            $self->insert_agg_record( $rid, $_ ) foreach @records;
             return $rid;
         }
     );
@@ -92,82 +124,22 @@ sub save_aggregate( $self, $agg ) {
 # Found or created before the save's transaction. Inside it, a second process
 # adding the same new domain would wait for this one, then fail on the unique
 # key. A save that later fails leaves its new domains behind, which is harmless.
-sub _resolve_ids( $self, $agg ) {
-    my $policy_domain = $agg->policy_published->domain;
-    my %domain_id     = ( $policy_domain => $self->get_domain_id($policy_domain) );
-    foreach my $domain ( _record_domains($agg) ) {
-        next if $domain_id{$domain};
-        try { $domain_id{$domain} = $self->get_domain_id($domain) }
-        catch ($e) {
-            # left out, so its record fails again under its savepoint and is
-            # skipped there
-            die $e if $self->_transient_db_error;    ## no critic (Carp)
-        }
+sub _resolve_ids( $self, $agg, $records ) {
+    my %domain_id;
+    foreach my $domain ( $agg->policy_published->domain, _record_domains($records) ) {
+        $domain_id{$domain} //= $self->get_domain_id($domain);
     }
     return { author_id => $self->get_author_id( $agg->metadata ), domain_id => \%domain_id };
 }
 
-sub _record_domains($agg) {
+sub _record_domains($records) {
     my @domains;
-    foreach my $rec ( @{ $agg->record || [] } ) {
+    foreach my $rec (@$records) {
         push @domains, map { $rec->identifiers->$_ } qw/ header_from envelope_to envelope_from /;
         push @domains, map { $_->{domain} } @{ $rec->auth_results->spf || [] },
             grep {$_} @{ $rec->auth_results->dkim || [] };
     }
-    return grep {$_} @domains;
-}
-
-# Locks, deadlocks, timeouts and lost connections say nothing about the
-# record, so the report fails whole and its redelivery can store it. Known by
-# the driver's code, not its message, which can quote the report's values.
-my %is_transient = (
-    mysql      => sub ( $err, $state ) { grep { $err == $_ } 1205, 1213, 2006, 2013 },
-    postgresql => sub ( $err, $state ) { $state =~ /\A(?:40|08|57|55P03)/ },
-    sqlite     => sub ( $err, $state ) { $err == 5 || $err == 6 },    # BUSY, LOCKED
-);
-
-sub _transient_db_error($self) {
-    my $db_error = $self->{_db_error} or return 0;
-    my ( $err, $state ) = @$db_error;
-    return $is_transient{ $self->grammar->language }->( $err // 0, $state // '' ) ? 1 : 0;
-}
-
-# A record the database refuses, such as an overlong DKIM selector, costs that
-# record and not the report. The savepoint undoes its partial rows, and also
-# clears PostgreSQL's aborted state so the rest of the report can be stored.
-sub _insert_record_or_skip( $self, $rid, $rec ) {
-    $self->_savepoint('savepoint');
-    try {
-        $self->insert_agg_record( $rid, $rec );
-        $self->_savepoint('release');
-    }
-    catch ($e) {
-        die $e if $self->_transient_db_error;    ## no critic (Carp)
-        $self->_savepoint('rollback_to');
-        $self->_savepoint('release');
-        my $ip = $rec->row->source_ip // '';
-        carp "skipped a record from $ip in report $rid: $e";
-    }
-    return;
-}
-
-my %SAVEPOINT_SQL = (
-    savepoint   => 'SAVEPOINT',
-    rollback_to => 'ROLLBACK TO SAVEPOINT',
-    release     => 'RELEASE SAVEPOINT',
-);
-
-# When DBD::Pg frees a statement in a failed transaction, it rolls the whole
-# transaction back unless it holds a savepoint, and it only knows of those
-# made through its pg_savepoint
-sub _savepoint( $self, $action ) {
-    my $dbh  = $self->dbix->dbh;
-    my $name = 'mail_dmarc_record';
-    if ( $self->grammar->language eq 'postgresql' ) {
-        my $method = "pg_$action";
-        return $dbh->$method($name);
-    }
-    return $dbh->do("$SAVEPOINT_SQL{$action} $name");
+    return grep { _is_storable_domain($_) } @domains;
 }
 
 # A report is saved or deleted whole, so a failure partway leaves no fragment
@@ -176,14 +148,15 @@ sub in_transaction( $self, $code ) {
     my $dbix = $self->dbix;
     return $code->() if !$dbix->dbh->{AutoCommit};
 
-    $dbix->begin_work;
     my $result;
     try {
+        $dbix->begin_work;
         $result = $code->();
         $dbix->commit;
     }
     catch ($e) {
         try { $dbix->rollback } catch ($ignored) { };
+        delete $self->{dbix} if !_is_usable( $dbix->dbh );
         die $e;    ## no critic (Carp)
     }
     return $result;
@@ -287,7 +260,7 @@ sub _todo_aggregate( $self, $report ) {
 
 sub delete_report( $self, $report_id = undef ) {
     $report_id or croak "missing report ID";
-    print "deleting report $report_id\n" if $self->verbose;
+    $self->progress("deleting report $report_id");
 
     return $self->in_transaction(
         sub {
@@ -311,31 +284,49 @@ sub delete_report( $self, $report_id = undef ) {
 }
 
 sub get_domain_id( $self, $domain ) {
-    croak "missing domain calling " . ( caller(0) )[3] if !$domain;
+    croak "missing domain calling " . ( caller(0) )[3] if !length( $domain // '' );
     my $resolved = $self->{_resolved};
     return $resolved->{domain_id}{$domain} if $resolved && $resolved->{domain_id}{$domain};
-    my $r = $self->query( $self->grammar->select_domain_id, [$domain] );
-    if ( $r && @$r ) {
-        return $r->[0]{id};
-    }
-    return $self->query( $self->grammar->insert_domain, [$domain] );
+    return $self->_find_or_insert( $self->grammar->select_domain_id,
+        domain => 'domain', { domain => $domain } );
 }
 
 sub get_author_id( $self, $meta ) {
     croak "missing author name" if !$meta->org_name;
     return $self->{_resolved}{author_id} if $self->{_resolved};
-    my $r = $self->query( $self->grammar->select_author_id, [ $meta->org_name ] );
-    if ( $r && @$r ) {
-        return $r->[0]{id};
+    return $self->_find_or_insert(
+        $self->grammar->select_author_id,
+        author => 'org_name',
+        {   org_name      => $meta->org_name,
+            email         => $meta->email,
+            extra_contact => $meta->extra_contact_info,
+        }
+    );
+}
+
+sub _find_or_insert( $self, $select, $table, $key, $row ) {
+    my $value = $self->_storable( $table, $key, $row->{$key} );
+    my $find  = sub { my $found = $self->query( $select, [$value] ); return @$found ? $found->[0]{id} : undef };
+    my $id    = $find->();
+    return $id if $id;
+    try { $id = $self->_insert( $table, $row ) }
+    catch ($e) {
+        $id = $find->() or die $e;    ## no critic (Carp) another process may have just added it
     }
-    carp "missing email" if !$meta->email;
-    return $self->query( $self->grammar->insert_author,
-        [ $meta->org_name, $meta->email, $meta->extra_contact_info ] );
+    return $id;
 }
 
 sub get_report_id( $self, $aggr ) {
     my ($rid) = $self->_report_id($aggr);
     return $rid;
+}
+
+# The column is 253 ASCII characters. The digest keeps IDs apart that differ
+# only in what was replaced or cut off.
+sub _storable_uuid($uuid) {
+    return $uuid if $uuid =~ /\A[\x20-\x7E]{0,253}\z/;
+    my $digest = md5_hex( Encode::encode_utf8($uuid) );
+    return ( substr( $uuid, 0, 200 ) =~ s/[^\x20-\x7E]/?/gr ) . "-$digest";
 }
 
 # the report's id, and whether it was already stored
@@ -348,16 +339,18 @@ sub _report_id( $self, $aggr ) {
     my $author_id   = $self->get_author_id($meta)          or croak;
     my $from_dom_id = $self->get_domain_id( $pol->domain ) or croak;
 
-    my $ids;
-    if ( $meta->uuid ) {
+    my $uuid = $self->_storable( report => uuid => $meta->uuid );
+    my ( $begin, $end ) = map { scalar _whole_number( $meta->$_ ) } qw/ begin end /;
+    my $ids  = [];
+    if ($uuid) {
 
         # received reports are stored under their uuid. The domain and dates
         # must match as well, so a forged report reusing a reporter's ID is
         # not taken for its redelivery.
         $ids = $self->query( $self->grammar->select_report_id,
-            [ $meta->uuid, $author_id, $from_dom_id, $meta->begin, $meta->end ] );
+            [ $uuid, $author_id, $from_dom_id, $begin, $end ] );
     }
-    else {
+    elsif ( !defined $uuid ) {
         # Reports submitted by our local MTA will not have a report ID
         # They aggregate on the From domain, where the DMARC policy was discovered
         $ids = $self->query(
@@ -370,9 +363,15 @@ sub _report_id( $self, $aggr ) {
         return ( $self->{report_id} = $ids->[0]{id}, 1 );
     }
 
-    my $rid = $self->{report_id} = $self->query( $self->grammar->insert_report,
-        [ $from_dom_id, $meta->begin, $meta->end, $author_id, $meta->uuid ] )
-        or return;
+    my $rid = $self->{report_id} = $self->_insert(
+        report => {
+            from_domain_id => $from_dom_id,
+            begin          => $begin,
+            end            => $end,
+            author_id      => $author_id,
+            uuid           => $uuid,
+        }
+    ) or return;
 
     $self->insert_policy_published( $rid, $pol );
     return ( $rid, 0 );
@@ -523,14 +522,18 @@ sub get_rr( $self, @args ) {
     # warn Dumper(\%args);
     croak "missing report ID (rid)!" if !defined $args{rid};
 
-    my $rows = $self->query( $self->grammar->select_rr_query, [ $args{rid} ] );
+    my $query = $self->grammar->select_rr_query;
+    $query .= $self->grammar->limit( $args{limit} + 1 ) if $args{limit};
+    my $rows = $self->query( $query, [ $args{rid} ] );
+    my $truncated = $args{limit} && @$rows > $args{limit};
+    pop @$rows if $truncated;
     foreach (@$rows) {
         $_->{source_ip} = $self->any_inet_ntop( $_->{source_ip} )
             if $self->grammar->language ne 'postgresql';
         $_->{reasons}
             = $self->query( $self->grammar->select_report_reason, [ $_->{id} ] );
     }
-    return { data => $rows, };
+    return { data => $rows, ( $truncated ? ( truncated => 1 ) : () ) };
 }
 
 sub populate_agg_metadata( $self, $agg_ref, $report_ref ) {
@@ -552,13 +555,13 @@ sub populate_agg_records( $self, $agg_ref, $rid ) {
 
     my $recs = $self->query( $self->grammar->select_rr_query, [$rid] );
 
-    # aggregate the connections per IP-Disposition-DKIM-SPF uniqueness
     my ( %ips, %uniq, %pe, %auth, %ident, %reasons, %other );
     foreach my $rec (@$recs) {
         my $ip = $rec->{source_ip};
         $ip = $self->any_inet_ntop( $rec->{source_ip} )
             if $self->grammar->language ne 'postgresql';
-        my $key = join( '-', $ip, @$rec{qw/ disposition dkim spf /} );  # hash slice
+        my $key = join ',', map { $_ // '' } $ip,
+            @$rec{qw/ disposition dkim spf header_from envelope_from envelope_to /};
         $uniq{$key}++;
         $ips{$key} = $rec->{source_ip};
         $ident{$key}{header_from}   ||= $rec->{header_from};
@@ -609,38 +612,148 @@ sub insert_agg_record( $self, $report_id, $rec ) {
     my $row_id = $self->insert_rr( $report_id, $rec )
         or croak "failed to insert report row";
 
-    my $reasons = $rec->row->policy_evaluated->reason;
-    if ($reasons) {
-        foreach my $reason (@$reasons) {
-            next if !$reason || !$reason->{type};
-            $self->insert_rr_reason( $row_id, $reason->{type}, $reason->{comment} );
-        }
+    foreach my $reason ( @{ $rec->row->policy_evaluated->reason || [] } ) {
+        next if !$reason || !$reason->{type};
+        $self->insert_rr_reason( $row_id, $reason->{type}, $reason->{comment} );
     }
-
-    my $spf_ref = $rec->auth_results->spf;
-    if ($spf_ref) {
-        foreach my $spf (@$spf_ref) {
-            $self->insert_rr_spf( $row_id, $spf );
-        }
+    foreach my $spf ( @{ $rec->auth_results->spf || [] } ) {
+        $self->insert_rr_spf( $row_id, $spf ) if _is_storable_domain( $spf->{domain} );
     }
-
-    my $dkim = $rec->auth_results->dkim;
-    if ($dkim) {
-        foreach my $sig (@$dkim) {
-            next if !$sig || !$sig->{domain};
-            $self->insert_rr_dkim( $row_id, $sig );
-        }
+    foreach my $sig ( @{ $rec->auth_results->dkim || [] } ) {
+        $self->insert_rr_dkim( $row_id, $sig ) if $sig && _is_storable_domain( $sig->{domain} );
     }
     return 1;
 }
 
 sub insert_error( $self, $rid, $error ) {
+    return $self->_insert( report_error => { report_id => $rid, error => $error } );
+}
 
-    # wait >5m before trying to deliver this report again
-    $self->query( $self->grammar->insert_error(0),
-        [ $self->time + ( 5 * 60 ), $rid ] );
+sub delivery_failures( $self, $rid ) {
+    return $self->query( $self->grammar->count_errors, [$rid] )->[0]{failures};
+}
 
-    return $self->query( $self->grammar->insert_error(1), [ $rid, $error ] );
+# Senders and reporters choose most of what is stored. Every INSERT is made
+# here, from values the column can hold, so a database error is never about a
+# value: it is the database's own, and saving again later may work.
+sub _insert( $self, $table, $row ) {
+    my @columns = sort keys %$row;
+    return $self->query( $self->grammar->insert_into( $table, \@columns ),
+        [ map { scalar $self->_storable( $table, $_, $row->{$_} ) } @columns ] );
+}
+
+my %ALLOWED = (
+    'report_record.disposition' => [ none      => qw/ none quarantine reject / ],
+    'report_record.dkim'        => [ fail      => qw/ pass fail / ],
+    'report_record.spf'         => [ fail      => qw/ pass fail / ],
+    'report_record_spf.scope'   => [ undef, qw/ helo mfrom / ],
+    'report_record_spf.result'  =>
+        [ temperror => qw/ fail neutral none pass permerror softfail temperror / ],
+    'report_record_dkim.result' =>
+        [ temperror => qw/ fail neutral none pass permerror policy temperror / ],
+);
+my %IS_NUMBER    = map { $_ => 1 } qw/ begin end count pct /;
+my %MAX_NUMBER   = ( pct => 100 );
+my %HOLDS_UTF8   = map { $_ => 1 } qw/ author domain report_error report_record_reason /;
+
+my $NOT_UNICODE = qr/[^\x{0}-\x{D7FF}\x{E000}-\x{10FFFF}]/;
+my $NOT_BMP     = qr/[^\x{0}-\x{D7FF}\x{E000}-\x{FFFF}]/;
+my %REFUSED_BY  = (
+    ascii => qr/[^\x20-\x7E]/,
+    ( map { $_ => $NOT_BMP } qw/ utf8 utf8mb3 / ),
+    ( map { $_ => $NOT_UNICODE } qw/ utf8mb4 pg_utf8 pg_sql_ascii / ),
+);
+
+sub _storable( $self, $table, $column, $value ) {
+    if ( my $allowed = $ALLOWED{"$table.$column"} ) {
+        my ( $default, @values ) = @$allowed;
+        my $given = lc( $value // '' );
+        return ( grep { $_ eq $given } @values ) ? $given : $default;
+    }
+    return if !defined $value;
+    return $value if 'source_ip' eq $column || $column =~ /id\z/ && 'uuid' ne $column;
+    return $self->_storable_number( $table, $column, $value ) if $IS_NUMBER{$column};
+    return _storable_uuid($value)                        if 'uuid' eq $column;
+
+    $value = _decode_octets($value);
+
+    # databases made by an older schema hold less
+    my $charset = $HOLDS_UTF8{$table} ? $self->_column( $table, $column )->{charset} // 'utf8mb4' : 'ascii';
+    my $refused = $REFUSED_BY{ lc $charset } // $REFUSED_BY{ascii};
+    if ( 'domain' eq $table ) {
+        croak "invalid domain" if !_is_domain($value);
+        $value = $self->to_ascii_domain($value) // $value if $value =~ $refused;
+    }
+    elsif ( $HOLDS_UTF8{$table} ) {
+        $value =~ s/[\x00-\x1F\x7F-\x9F]/ /g;
+    }
+    $value =~ s/$refused/?/g;
+    utf8::upgrade($value);    # drivers send the bytes of a string that is not
+    return $self->_fit_rua($value) if 'rua' eq $column;
+    my $width = $self->_column_width( $table, $column );
+    return $width ? substr( $value, 0, $width ) : $value;
+}
+
+my %BYTES = ( tinyint => 1, smallint => 2, mediumint => 3 );
+
+sub _storable_number( $self, $table, $column, $value ) {
+    my $number = _whole_number( $value, $MAX_NUMBER{$column} );
+    my $type   = $self->_column( $table, $column )->{type} // '';
+    my ($size) = $type =~ /\A(\w+)/;
+    my $bytes  = $BYTES{ $size // '' };
+    return $number if !defined $number || !$bytes;
+
+    my $max = 2**( 8 * $bytes - ( $type =~ /unsigned/ ? 0 : 1 ) ) - 1;
+    return $number if $number <= $max;
+    $self->warn_line("$table.$column is a $type, so $number is stored as $max. Change it to an int.");
+    return $max;
+}
+
+# PostgreSQL's int is the narrowest of the integer columns
+sub _whole_number( $value, $max = 2_147_483_647 ) {
+    my ($number) = $value =~ /\A\s*([0-9]{1,10})(?:\.[0-9]*)?\s*\z/ or return;
+    return $number <= ( $max // 2_147_483_647 ) ? 0 + $number : undef;
+}
+
+# A config file and SMTPUTF8 mail give UTF-8 as octets
+sub _decode_octets($text) {
+    return $text if $text !~ /[\x80-\xFF]/ || $text =~ /[^\x00-\xFF]/;
+    utf8::downgrade( my $octets = $text );
+    return utf8::decode($octets) && $octets !~ $NOT_UNICODE ? $octets : $text;
+}
+
+# judged as _storable will store it
+sub _is_storable_domain($domain) {
+    return _is_domain( _decode_octets( $domain // '' ) );
+}
+
+sub _is_domain($domain) {
+    return $domain =~ /\A[^\s\p{Cc}\p{Cs}\x{110000}-\x{7FFFFFFF}]{1,253}\z/ ? 1 : 0;
+}
+
+sub _column_width( $self, $table, $column ) {
+    return $self->_column( $table, $column )->{width};
+}
+
+sub _column( $self, $table, $column ) {
+    if ( !$self->{_column_info}{$table} ) {
+        my $select = $self->grammar->select_columns;
+        my $rows   = $select ? $self->query( $select, [$table] ) : [];
+
+        # only now, as the query can reconnect, which empties the cache
+        $self->{_column_info}{$table} = { map { $_->{name} => $_ } @$rows };
+    }
+    return $self->{_column_info}{$table}{$column} // {};
+}
+
+# as many whole URIs as the column holds: varchar(255) before the
+# share/mail_dmarc_rua_text.* upgrade
+sub _fit_rua( $self, $rua ) {
+    my $width = $self->_column_width( report_policy_published => 'rua' ) or return $rua;
+    while ( length $rua > $width ) {
+        return if $rua !~ s/,[^,]*\z//;
+    }
+    return $rua;
 }
 
 sub insert_rr_reason( $self, $row_id, $type, $comment ) {
@@ -651,8 +764,8 @@ sub insert_rr_reason( $self, $row_id, $type, $comment ) {
     ( $type, $comment )
         = Mail::DMARC::Result::Reason::as_known_type( $type, $comment, $known )
         if $known;
-    return $self->query( $self->grammar->insert_rr_reason,
-        [ $row_id, $type, ( $comment || '' ) ] );
+    return $self->_insert( report_record_reason =>
+            { report_record_id => $row_id, type => $type, comment => $comment || '' } );
 }
 
 sub known_reason_types($self) {
@@ -660,64 +773,58 @@ sub known_reason_types($self) {
     my %known;
     if ( $self->grammar->language ne 'postgresql' ) {    # it has no fk_disposition_reason
         try {
-            %known = map { $_->{type} => 1 }
-                $self->db_connect->query('SELECT type FROM fk_disposition_reason')->hashes;
+            %known = map { $_->{type} => 1 } @{ $self->query('SELECT type FROM fk_disposition_reason') };
         }
-        catch ($e) { };
+        catch ($e) {
+            die $e if !$self->is_available;    ## no critic (Carp)
+            return;                            # a customized database may lack it
+        }
     }
     return $self->{_reason_types} = %known ? \%known : undef;
 }
 
 sub insert_rr_dkim( $self, $row_id, $dkim ) {
-    my ( @fields, @values );
-    foreach (qw/ domain selector result human_result /) {
-        next if !defined $dkim->{$_};
-        if ( 'domain' eq $_ ) {
-            push @fields, 'domain_id';
-            push @values, $self->get_domain_id( $dkim->{domain} );
-            next;
+    $self->_insert(
+        report_record_dkim => {
+            report_record_id => $row_id,
+            domain_id        => $self->get_domain_id( $dkim->{domain} ),
+            map { $_ => $dkim->{$_} } qw/ selector result human_result /
         }
-        push @fields, $_;
-        push @values, $dkim->{$_};
-    }
-    my $query = $self->grammar->insert_rr_dkim( \@fields );
-    $self->query( $query, [ $row_id, @values ] );
+    );
     return 1;
 }
 
 sub insert_rr_spf( $self, $row_id, $spf ) {
-    my ( @fields, @values );
-    for (qw/ domain scope result /) {
-        next if !defined $spf->{$_};
-        if ( 'domain' eq $_ ) {
-            push @fields, 'domain_id';
-            push @values, $self->get_domain_id( $spf->{domain} );
-            next;
+    $self->_insert(
+        report_record_spf => {
+            report_record_id => $row_id,
+            domain_id        => $self->get_domain_id( $spf->{domain} ),
+            map { $_ => $spf->{$_} } qw/ scope result /
         }
-        push @fields, $_;
-        push @values, $spf->{$_};
-    }
-    my $query = $self->grammar->insert_rr_spf( \@fields );
-    $self->query( $query, [ $row_id, @values ] );
+    );
     return 1;
 }
 
 sub insert_rr( $self, $report_id, $rec ) {
     $report_id or croak "report ID required?!";
-    my $query = $self->grammar->insert_rr;
 
     my $ip = $rec->row->source_ip;
     $ip = $self->any_inet_pton($ip) if $self->grammar->language ne 'postgresql';
-    my @args = ( $report_id, $ip, $rec->{row}{count}, );
+
+    my %domain_id;
     foreach my $f (qw/ header_from envelope_to envelope_from /) {
-        push @args,
-            $rec->identifiers->$f
-            ? $self->get_domain_id( $rec->identifiers->$f )
-            : undef;
+        my $domain = $rec->identifiers->$f;
+        $domain_id{"${f}_did"} = _is_storable_domain($domain) ? $self->get_domain_id($domain) : undef;
     }
-    push @args, map { $rec->row->policy_evaluated->$_ } qw/ disposition dkim spf /;
-    my $rr_id = $self->query( $query, \@args ) or croak;
-    return $self->{report_row_id} = $rr_id;
+    return $self->{report_row_id} = $self->_insert(
+        report_record => {
+            report_id => $report_id,
+            source_ip => $ip,
+            count     => $rec->{row}{count},
+            %domain_id,
+            map { $_ => $rec->row->policy_evaluated->$_ } qw/ disposition dkim spf /
+        }
+    ) || croak "failed to insert report row";
 }
 
 my @rfc9990_columns = qw/ np fo testing discovery_method /;
@@ -730,9 +837,7 @@ sub insert_policy_published( $self, $id, $pub ) {
     my @fields = grep { $has{$_} }
         ( qw/ adkim aspf p sp pct rua /, @rfc9990_columns );
 
-    my $query = $self->grammar->insert_into( 'report_policy_published',
-        [ 'report_id', @fields ] );
-    $self->query( $query, [ $id, @value{@fields} ] );
+    $self->_insert( report_policy_published => { report_id => $id, map { $_ => $value{$_} } @fields } );
     return 1;
 }
 
@@ -740,6 +845,21 @@ sub table_columns( $self, $table ) {
     $self->{_columns}{$table} //=
         [ $self->db_connect->query("SELECT * FROM $table WHERE 1=0")->columns ];
     return @{ $self->{_columns}{$table} };
+}
+
+my $PING_AFTER_IDLE = 5;
+
+# A server restart or an idle timeout leaves a handle that fails every query.
+# One in a transaction is left for its rollback.
+sub _drop_lost_connection($self) {
+    my $dbh = $self->{dbix} ? $self->{dbix}->dbh : return;
+    return if $dbh->{Active} && ( !$dbh->{AutoCommit} || $dbh->ping );
+    delete $self->{dbix};
+    return;
+}
+
+sub _is_usable($dbh) {
+    return $dbh->{Active} && $dbh->{AutoCommit} && $dbh->ping;
 }
 
 sub db_connect($self) {
@@ -752,14 +872,18 @@ sub db_connect($self) {
     if ( $self->{grammar} && $self->{dbix} ) {
         my $cached_grammar_type = $self->{grammar}->dsn;
         if ( $dsn =~ /$cached_grammar_type/ ) {
-            return $self->{dbix};    # caching
+            my $idle = CORE::time() - ( $self->{_used_at} // 0 );
+            $self->_drop_lost_connection if $idle > $PING_AFTER_IDLE;
+            $self->{_used_at} = CORE::time();
+            return $self->{dbix} if $self->{dbix};    # caching
         }
     }
 
     my $needs_tables;
 
     $self->{grammar} = undef;
-    delete @$self{qw/ _columns _reason_types /};
+    delete @$self{qw/ _columns _reason_types _column_info /};
+    $self->{_used_at} = CORE::time();
     my %opts;
 
     if ( $dsn =~ /sqlite/i ) {
@@ -784,9 +908,15 @@ sub db_connect($self) {
         croak "can't determine database type, so unable to load grammar.\n";
     }
 
-    $self->{dbix} = DBIx::Simple->connect( $dsn, $user, $pass,
-        { %opts, RaiseError => 1, PrintError => 0 } )
-        or croak DBIx::Simple->error;
+    try {
+        $self->{dbix} = DBIx::Simple->connect( $dsn, $user, $pass,
+            { %opts, RaiseError => 1, PrintError => 0 } )
+            or die DBIx::Simple->error . "\n";
+    }
+    catch ($e) {
+        delete $self->{dbix};
+        croak $e;
+    }
 
     if ($needs_tables) {
         $self->apply_db_schema($needs_tables);
@@ -821,6 +951,14 @@ sub warn_if_schema_outdated( $self, $dsn ) {
     catch ($e) { };
 
     try {
+        my $width = $self->_column_width( report_policy_published => 'rua' );
+        push @outdated, [ "mail_dmarc_rua_text.$suffix",
+            "report_policy_published.rua holds only $width characters" ]
+            if $width && $width < 1000;
+    }
+    catch ($e) { };
+
+    try {
         my $file = $self->get_db_schema("mail_dmarc_indexes.$suffix");
         my @want = $self->slurp($file)
             =~ /(?:CREATE INDEX IF NOT EXISTS |mail_dmarc_add_index\('\w+', ')(\w+)/g;
@@ -837,8 +975,8 @@ sub warn_if_schema_outdated( $self, $dsn ) {
     foreach (@outdated) {
         my ( $file, $why ) = @$_;
         my $path = $self->get_db_schema($file);
-        warn "Mail::DMARC: $why. Upgrade with:\n"
-            . "\t$engine_client{$language} " . ( $db // '<database>' ) . " < $path\n";
+        $self->warn_line( "Mail::DMARC: $why. Upgrade with:",
+            "$engine_client{$language} " . ( $db // '<database>' ) . " < $path" );
     }
     return scalar @outdated;
 }
@@ -857,17 +995,16 @@ sub upgrade_sqlite_source_ip( $self, $dsn ) {
     try {
         if ( $dbix->query( $self->grammar->select_text_source_ip )->hashes->@* ) {
             $converted = $dbix->query( $self->grammar->upgrade_text_source_ip )->rows;
-            warn "Mail::DMARC: converted $converted source_ip values from TEXT to BLOB\n";
+            $self->warn_line("Mail::DMARC: converted $converted source_ip values from TEXT to BLOB");
         }
     }
     catch ($e) {
-        warn "Mail::DMARC: could not convert source_ip values to BLOB: $e";
+        $self->warn_line("Mail::DMARC: could not convert source_ip values to BLOB: $e");
     };
     return $converted;
 }
 
 sub dbix($self) {
-    return $self->{dbix} if $self->{dbix};
     return $self->db_connect();
 }
 
@@ -891,12 +1028,11 @@ sub query( $self, $query, $params = undef, @extra ) {
     my @params = !defined $params ? () : ref $params eq 'ARRAY' ? @$params : ($params);
 
     my $result;
-    $self->{_db_error} = undef;
     try {
         $result = $self->db_connect->query( $query, @params );
     }
     catch ($e) {
-        $self->{_db_error} = [ $DBI::err, $DBI::state ];
+        $self->_drop_lost_connection;
         my @c = caller;
         no warnings 'uninitialized';    ## no critic (NoWarnings)
         croak "query called by $c[0], $c[2] failed: $e\t$query\n\t" . join( ', ', @params );
@@ -939,7 +1075,7 @@ sub get_row_reason( $self, $rowid ) {
 sub _origin_filter( $self, $kind ) {
     return ( '', [] ) if 'all' eq ( $kind // '' );
 
-    my $org = $self->config->{organization}{org_name};
+    my $org = $self->_storable( author => org_name => $self->config->{organization}{org_name} );
     return ( '', [] ) if !$org;
 
     my $op = 'outgoing' eq ( $kind // '' ) ? '=' : '<>';
@@ -1200,7 +1336,7 @@ Mail::DMARC::Report::Store::SQL - store and retrieve reports from a SQL RDBMS
 
 =head1 VERSION
 
-version 2.20261229
+version 2.20261230
 
 =head1 DESCRIPTION
 

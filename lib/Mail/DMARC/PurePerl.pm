@@ -1,5 +1,5 @@
 package Mail::DMARC::PurePerl;
-our $VERSION = '2.20261229';
+our $VERSION = '2.20261230';
 use strict;
 use warnings;
 use feature 'signatures';
@@ -7,6 +7,11 @@ use feature 'try';
 no warnings 'experimental::try';    ## no critic (ProhibitNoWarnings)
 
 use Carp;
+use Email::Address::XS qw(parse_email_groups);
+use Encode ();
+use List::Util qw(pairs uniq);
+use MIME::Base64 qw(decode_base64);
+use Unicode::Normalize qw(NFKC);
 
 use parent 'Mail::DMARC';
 
@@ -24,19 +29,23 @@ sub init($self) {
     $self->{spf}             = undef;
     $self->{dkim}            = undef;
     $self->{_tw_cache}       = {};
-    $self->{_tw_error}       = {};
     $self->{_author_domains} = undef;
+    delete $self->{_is_from_malformed};
     return;
 }
 
 sub validate( $self, $policy = undef ) {
     $self->result->result('fail');         # set a couple
     $self->result->disposition('none');    # defaults
+    $self->{_unresolved_signer} = undef;
 
     # 11.2.1 Extract RFC5322.From domain
     my $from_dom = $self->get_from_dom();
     if ( !$from_dom ) {
-        my $authors = delete $self->{_author_domains} or return $self->result;
+        my $authors = delete $self->{_author_domains} or do {
+            $self->result->result('permerror');
+            return $self->result;
+        };
         return $self->_validate_each_author( $policy, @$authors );
     }
 
@@ -45,9 +54,10 @@ sub validate( $self, $policy = undef ) {
         $self->result->published($policy) if $policy->domain;
     }
     else {
+        my $error = $self->_walk($from_dom)->{error};
+        return $self->_dns_temperror($error) if $error;
         $policy = $self->discover_policy();    # 11.2.2 Query DNS for DMARC policy
     }
-    return $self->_dns_temperror($from_dom) if $self->{_tw_error}{$from_dom};
     if ( !$policy ) {
 
         # RFC7489 section 4.3 step 8:
@@ -63,13 +73,22 @@ sub validate( $self, $policy = undef ) {
     #         specifying that a pass from one authentication test allows one
     #         to skip the other(s). All are required for reporting.
 
-    try { $self->is_dkim_aligned; } catch ($e) { };   # 11.2.3. DKIM signature verification checks
-    try { $self->is_spf_aligned; } catch ($e) { };    # 11.2.4. SPF validation checks
+    {
+        local $self->{_dns_budget} = $self->_new_dns_budget;
+        try { $self->is_dkim_aligned; } catch ($e) { };   # 11.2.3. DKIM signature verification checks
+        try { $self->is_spf_aligned; } catch ($e) { };    # 11.2.4. SPF validation checks
+    }
     my $aligned = $self->is_aligned();    # 11.2.5. identifier alignment checks
+    return $self->_dns_temperror( $self->{_unresolved_signer} )
+        if !$aligned && $self->{_unresolved_signer};
+    if ( $aligned && $self->{_is_from_malformed} ) {
+        $self->result->result('permerror');
+        $self->result->reason( type => 'other', comment => 'malformed From header' );
+    }
 
     if ( $self->config->{report_store}{auto_save} ) {
         try { $self->save_aggregate(); }
-        catch ($e) { carp "auto_save failed: $e" };
+        catch ($e) { $self->carp_line("auto_save failed: $e") };
     }
 
     return $self->result if $aligned;
@@ -112,27 +131,28 @@ sub _assessment_policy( $self, $policy, $from_dom ) {
 }
 
 # RFC 9989 5.3.6
-sub _dns_temperror( $self, $from_dom ) {
+sub _dns_temperror( $self, $error ) {
     $self->result->result('temperror');
     $self->result->disposition('none');
     $self->result->reason(
         type    => 'other',
-        comment => "DNS error: $self->{_tw_error}{$from_dom}"
+        comment => "DNS error: $error"
     );
     return $self->result;
 }
 
 my $max_author_domains = 5;
 my %disposition_rank   = ( none => 0, quarantine => 1, reject => 2 );
-my %result_rank        = ( pass => 0, none => 1, temperror => 2, fail => 3 );
+my %result_rank        = ( pass => 0, none => 1, temperror => 2, permerror => 3, fail => 4 );
 
 # RFC 9989 11.5; the cap bounds the DNS work a crafted From can cause
 sub _validate_each_author( $self, $policy, @authors ) {
 
-    # skipping some would let a sender bury the protected domain among others
+    # Skipping some, or having no disposition, would let a sender bury the
+    # protected domain among others
     if ( @authors > $max_author_domains ) {
         $self->result->result('permerror');
-        $self->result->disposition('none');
+        $self->result->disposition('reject');
         $self->result->reason(
             type    => 'other',
             comment => scalar(@authors)
@@ -147,12 +167,14 @@ sub _validate_each_author( $self, $policy, @authors ) {
     for my $author (@authors) {
         my $one = bless { %$self, map { $_ => undef } qw/ policy result report / },
             ref $self;
+        $one->{_author_count} = @authors;
         $one->header_from($author);
         $one->validate($policy);
         $strictest = $one
             if !$strictest || _is_stricter( $one->result, $strictest->result );
     }
     %$self = %$strictest;
+    delete $self->{_author_count};
     return $self->result;
 }
 
@@ -163,12 +185,65 @@ sub _is_stricter( $candidate, $current ) {
     return ( $rank[0][0] <=> $rank[1][0] || $rank[0][1] <=> $rank[1][1] ) > 0;
 }
 
+# The sender chooses how many signatures, SPF domains and report destinations
+# there are to look up. Finding the policy is not subject to this, so spending
+# the budget cannot hide one.
+my $max_dns_queries = 60;
+my $max_dns_seconds = 30;
+
+sub _new_dns_budget($self) {
+    my $authors = $self->{_author_count} // 1;
+    return {
+        queries => $max_dns_queries / $authors,
+        until   => $self->_clock + $max_dns_seconds / $authors,
+    };
+}
+
+# not time(), which set_fake_time changes
+sub _clock($self) {
+    return CORE::time();
+}
+
+sub _dns_send( $self, $name, $type ) {
+    my $budget = $self->{_dns_budget};
+    if ($budget) {
+        $budget->{refusal}
+            = $self->_clock > $budget->{until} ? 'late'
+            : $budget->{queries}-- <= 0        ? 'queries'
+            :                                    '';
+        return if $budget->{refusal};
+    }
+    return $self->get_resolver->send( $name, $type );
+}
+
+# why the last query was not sent, if it was not
+sub _budget_refusal($self) {
+    return $self->{_dns_budget} ? $self->{_dns_budget}{refusal} // '' : '';
+}
+
+# Without a complete tree walk, get_organizational_domain falls back to the
+# suffix list, which knows nothing of a psd=n that sets a subdomain apart
+sub _is_proven_within_org( $self, $dom, $from_dom ) {
+    my $org = $self->get_organizational_domain($from_dom);
+    return 0 if !Mail::DMARC::_is_name_within( $self->normalize_domain($dom), $org );
+
+    foreach my $walk ( map { $self->_walk($_) } $from_dom, $dom ) {
+        next if !$walk->{error};
+
+        # spending the queries is the signer's doing, a slow or failed lookup not
+        $self->{_unresolved_signer} //= $walk->{error} if !$walk->{is_over_budget};
+        return 0;
+    }
+    return $self->get_organizational_domain($dom) eq $org ? 1 : 0;
+}
+
 sub save_aggregate($self) {
+    local $self->{_dns_budget} = $self->_new_dns_budget;
     my $pol;
     try {
         $pol = $self->result->published;
     } catch ($e) { };
-    if ( $pol && $self->has_valid_reporting_uri( $pol->rua ) ) {
+    if ( $pol && $pol->rua ) {
         my @mailto_uris = grep { $_->{uri}->scheme eq 'mailto' }
             $self->get_valid_reporting_uri( $pol->rua )
             or return;
@@ -184,6 +259,7 @@ sub save_aggregate($self) {
 
         $self->result->published->rua($filtered_report_uris);
 
+        $self->{_dns_budget} = $self->_new_dns_budget;
         return $self->SUPER::save_aggregate();
     }
     return;
@@ -192,7 +268,7 @@ sub save_aggregate($self) {
 sub discover_policy( $self, $from_dom = undef ) {
     $from_dom ||= $self->header_from;
     croak                            if !$from_dom;
-    print "Header From: $from_dom\n" if $self->verbose;
+    $self->progress("Header From: $from_dom");
 
     # RFC 9989 4.10: DNS Tree Walk replaces PSL-based org domain lookup
     my ( $record_str, $org_dom, $at_dom ) = $self->tree_walk($from_dom);
@@ -209,9 +285,8 @@ sub discover_policy( $self, $from_dom = undef ) {
     }
 
     my $policy;
-    my $policy_str = "domain=$at_dom;" . $record_str;
     try {
-        $policy = $self->policy($policy_str);
+        $policy = $self->policy($record_str);
     }
     catch ($error) {
         $self->result->reason(
@@ -221,6 +296,7 @@ sub discover_policy( $self, $from_dom = undef ) {
         return;
     }
     return unless $policy;
+    $policy->domain($at_dom);
     $policy->discovery_method('treewalk');
     $self->result->published($policy);
 
@@ -262,7 +338,6 @@ sub is_dkim_aligned($self) {
 
     my $from_dom = $self->header_from or croak "header_from not set!";
     my $policy   = $self->policy      or croak "no policy!?";
-    my $from_org = $self->get_organizational_domain();
 
     # Required in report: DKIM-Domain, DKIM-Identity, DKIM-Selector
     foreach my $dkim_ref ( $self->get_dkim_pass_sigs() ) {
@@ -288,8 +363,7 @@ sub is_dkim_aligned($self) {
         next if 'pass' eq $self->result->dkim;
 
         # relaxed policy (default): Org. Dom must match a DKIM sig
-        my $dkim_org = $self->get_organizational_domain($dkim_dom);
-        if ( $dkim_org eq $from_org ) {
+        if ( $self->_is_proven_within_org( $dkim_dom, $from_dom ) ) {
             $self->result->dkim('pass');
             $self->result->dkim_align('relaxed');
             $self->result->dkim_meta($dkmeta);
@@ -304,7 +378,6 @@ sub is_spf_aligned( $self, $spf_dom = undef ) {
     if ( !$spf_dom && !$self->spf ) { croak "missing SPF!"; }
 
     my $from_dom = lc $self->header_from or croak "header_from not set!";
-    my $from_org = $self->get_organizational_domain($from_dom);
 
     $self->result->spf('fail');
 
@@ -336,7 +409,7 @@ sub is_spf_aligned( $self, $spf_dom = undef ) {
         # don't try relaxed match if strict policy requested
         next if $self->policy->aspf && 's' eq lc $self->policy->aspf;
 
-        if ( $self->get_organizational_domain($s_dom) eq $from_org ) {
+        if ( $self->_is_proven_within_org( $s_dom, $from_dom ) ) {
             $self->result->spf('pass');
             $self->result->spf_align('relaxed');
 
@@ -379,6 +452,8 @@ sub is_whitelisted( $self, $s_ip = undef ) {
     return $type;
 }
 
+my $MAX_RECIPIENTS = 10;
+
 sub has_valid_reporting_uri( $self, $rua ) {
     my @valid_reporting_uris = $self->get_valid_reporting_uri($rua);
     return scalar @valid_reporting_uris;
@@ -393,9 +468,13 @@ sub get_valid_reporting_uri( $self, $rua ) {
             push @has_permission, $uri_ref;
             next;
         }
-        my $ext = $self->verify_external_reporting($uri_ref);
-        push @has_permission, $uri_ref if $ext;
+        push @has_permission, $self->_external_recipients($uri_ref);
     }
+
+    # overrides can name the same address twice, or add to the parser's limit
+    my %seen;
+    @has_permission = grep { !$seen{ $_->{uri} }++ } @has_permission;
+    splice @has_permission, $MAX_RECIPIENTS if @has_permission > $MAX_RECIPIENTS;
     return @has_permission;
 }
 
@@ -410,14 +489,28 @@ sub get_dkim_pass_sigs($self) {
 }
 
 sub tree_walk( $self, $from_dom ) {
-    $from_dom = $self->normalize_domain($from_dom);
+    return @{ $self->_walk($from_dom) }{qw/ record org_dom at_dom /};
+}
 
-    $self->{_tw_cache}{$from_dom} //= [
-        $self->_select_from_tree_walk(
-            $from_dom, $self->_tree_walk_records($from_dom)
-        )
-    ];
-    return @{ $self->{_tw_cache}{$from_dom} };
+# A walk that was cut short has an error and nothing else. One that ran out of
+# budget says nothing about the domain, so is not kept.
+sub _walk( $self, $from_dom ) {
+    $from_dom = $self->normalize_domain($from_dom);
+    my $cached = $self->{_tw_cache}{$from_dom};
+    return $cached if $cached;
+
+    my $walk = {};
+    try {
+        @$walk{qw/ record org_dom at_dom /}
+            = $self->_select_from_tree_walk( $from_dom, $self->_tree_walk_records($from_dom) );
+    }
+    catch ($error) {
+        # also a caller's own exception, such as from its alarm
+        die $error if ref $error ne 'Mail::DMARC::PurePerl::UnfinishedWalk';    ## no critic (Carp)
+        return $error if $error->{is_over_budget} || $error->{is_late};
+        $walk = $error;
+    }
+    return $self->{_tw_cache}{$from_dom} = $walk;
 }
 
 # RFC 9989 4.10, longest name first
@@ -430,22 +523,27 @@ sub _tree_walk_records( $self, $from_dom ) {
         my $target = join '.', @labels;
         splice @labels, 0, ( @labels >= 8 ? @labels - 7 : 1 );
 
-        my $found = $self->_tree_walk_query( $target, $from_dom );
-        return if $self->{_tw_error}{$from_dom};
-        next   if !$found;
+        my $found = $self->_tree_walk_query($target) or next;
         push @found, $found;
         last if $found->{psd} ne 'u';
     }
     return @found;
 }
 
-sub _tree_walk_query( $self, $target, $from_dom ) {
+# dies with the walk's result when there is no answer
+sub _tree_walk_query( $self, $target ) {
+    return if length "_dmarc.$target" > 253;    # DNS cannot hold such a record
+
     my $resolver = $self->get_resolver;
-    my $query    = $resolver->send( "_dmarc.$target", 'TXT' );
-    my $rcode    = $query ? $query->header->rcode : $resolver->errorstring;
+    my $query    = $self->_dns_send( "_dmarc.$target", 'TXT' );
+    my $rcode    = $query ? $query->header->rcode : $resolver->errorstring || 'no answer';
     if ( !$query || $rcode !~ /^(?:NOERROR|NXDOMAIN)$/ ) {
-        $self->{_tw_error}{$from_dom} = "_dmarc.$target: $rcode";
-        return;
+        my $refused = $query ? '' : $self->_budget_refusal;
+        die bless {    ## no critic (Carp)
+            error => $refused eq 'late' ? 'timeout' : "_dmarc.$target: $rcode",
+            is_late        => $refused eq 'late',
+            is_over_budget => $refused eq 'queries',
+        }, 'Mail::DMARC::PurePerl::UnfinishedWalk';
     }
 
     my @matches;
@@ -457,12 +555,12 @@ sub _tree_walk_query( $self, $target, $from_dom ) {
 
     # RFC 9989 4.10 step 2
     if ( @matches > 1 ) {
-        print "Ignoring multiple DMARC records at $target\n" if $self->verbose;
+        $self->progress("Ignoring multiple DMARC records at $target");
         return;
     }
     return if !@matches;
 
-    my $pol = $self->policy->parse("domain=$target;$matches[0]");
+    my $pol = $self->policy->parse( $matches[0] );
     return {
         domain => $target,
         record => $matches[0],
@@ -479,7 +577,7 @@ sub _select_from_tree_walk( $self, $from_dom, @found ) {
     if ( $last->{psd} eq 'y' && $last->{domain} ne $from_dom ) {
         $org_dom = _one_label_below( $from_dom, $last->{domain} );
     }
-    print "Tree Walk Organizational Domain: $org_dom\n" if $self->verbose;
+    $self->progress("Tree Walk Organizational Domain: $org_dom");
 
     my %by_domain = map { $_->{domain} => $_ } @found;
 
@@ -488,7 +586,7 @@ sub _select_from_tree_walk( $self, $from_dom, @found ) {
         && $org_dom ne $from_dom
         && _label_count($org_dom) > 7 )
     {
-        my $found = $self->_tree_walk_query( $org_dom, $from_dom );
+        my $found = $self->_tree_walk_query($org_dom);
         $by_domain{$org_dom} = $found if $found;
     }
 
@@ -526,11 +624,12 @@ sub get_organizational_domain( $self, $from_dom = undef ) {
         $org_dom = $self->_psl_organizational_domain($from_dom);
     }
 
-    print "Organizational Domain: $org_dom\n" if $self->verbose;
+    $self->progress("Organizational Domain: $org_dom");
     return $org_dom;
 }
 
 sub _psl_organizational_domain( $self, $from_dom ) {
+    return $from_dom if length $from_dom > 253;
     my @labels   = reverse split /\./, lc $from_dom;
     my $greatest = 0;
     for ( my $i = 0; $i <= $#labels; $i++ ) {
@@ -611,7 +710,7 @@ sub fetch_dmarc_record( $self, $zone, $org_dom = undef ) {
         #       current version of DMARC are discarded.
         my $txt = join '', $rr->txtdata;
         next if !_is_dmarc_record($txt);
-        print "\n$txt\n\n" if $self->verbose;
+        $self->progress("$txt");
         push @matches, $txt;
     }
     if (@matches) {
@@ -642,9 +741,10 @@ sub get_from_dom($self) {
 
     # RFC 8616 §6: convert U-labels to A-labels before DNS lookups
     my %seen;
+    my ( $is_malformed, @found ) = $self->_domains_of_from($header);
+    $self->{_is_from_malformed} = $is_malformed;
     my @domains = sort grep { !$seen{$_}++ && $self->is_valid_domain($_) }
-        map { $self->to_ascii_domain( $self->normalize_domain($_) ) }
-        _mailbox_domains($header);
+        map { $self->_nearest_valid_domain($_) } uniq @found;
 
     if ( !@domains ) {
         $self->result->reason(
@@ -662,42 +762,198 @@ sub get_from_dom($self) {
     return $self->header_from( $domains[0] );
 }
 
-# RFC 5322 3.4: a mailbox's domain is in its addr-spec, never in a display
-# name or comment, where list rewrites put the original author
-sub _mailbox_domains($header) {
-    ( my $mailboxes = $header ) =~ s/^\s*from\s*:\s*//i;
-    $mailboxes = _strip_comments_and_quotes($mailboxes);
+# ceo@bank.com- still shows the reader bank.com, and so does ceo@x-.bank.com
+sub _nearest_valid_domain( $self, $text ) {
+    my $domain = $self->to_ascii_domain( $self->normalize_domain($text) );
+    return $domain if $self->is_valid_domain($domain);
 
-    my @domains;
-    foreach my $mailbox ( split /,/, $mailboxes ) {
-        my ($addr) = $mailbox =~ /<([^>]*)>/;
-        $addr //= $mailbox;
-        push @domains, $addr =~ /\@\s*([^\s@<>;,]+)\s*$/;
+    $text =~ s/\.{2,}/./g;
+    $text =~ s/\A[-_.]+//;
+    $text =~ s/(?<![-_.])[-_.]+\z//;
+    $domain = $self->to_ascii_domain( $self->normalize_domain($text) );
+    $domain =~ s/\A.*?\.(?=.{1,253}\z)//s if length $domain > 253;
+    while ( !$self->is_valid_domain($domain) ) {
+        $domain =~ s/\A[^.]*\.(?=.*\.)// or last;
     }
-    return @domains;
+    return $domain;
 }
 
-# RFC 5322 3.2: one pass, since a quote in a comment and a parenthesis in a
-# quoted string are literal, and a quoted-pair escapes either delimiter
-sub _strip_comments_and_quotes($text) {
-    my ( $kept, $comment_depth, $in_quote ) = ( '', 0, 0 );
-    while ( $text =~ /\G(\\.|.)/gs ) {
-        my $char = $1;
-        if ($in_quote) {
-            $in_quote = 0 if $char eq '"';
-        }
-        elsif ($comment_depth) {
-            $comment_depth++ if $char eq '(';
-            $comment_depth-- if $char eq ')';
-        }
-        elsif ( $char eq '"' ) { $in_quote = 1 }
-        elsif ( $char eq '(' ) { $comment_depth = 1 }
-        else                   { $kept .= $char }
+my $utf8_octets = qr/[\xC2-\xDF][\x80-\xBF]
+    | [\xE0-\xEF][\x80-\xBF]{2}
+    | [\xF0-\xF4][\x80-\xBF]{3}/x;
+
+# Without the characters a reader cannot see, and with the compatibility forms
+# of others, such as full width letters and dots, replaced by what they look like
+sub _as_displayed($header) {
+    if ( $header =~ /[^\x00-\x7F]/ ) {
+        $header = NFKC( _decode_utf8_octets($header) );
+        $header =~ tr/\x{3002}/./;
+        $header =~ s/\p{Default_Ignorable_Code_Point}|\p{Cf}//g;
+        $header =~ s/\p{Space}/ /g;
+    }
+    $header =~ tr/\x00-\x08\x0E-\x1F\x7F-\x9F//d;
+    return $header;
+}
+
+sub _decode_utf8_octets($text) {
+    return $text if $text =~ /[^\x00-\xFF]/;
+    $text =~ s/($utf8_octets)/_decode_utf8($1)/ge;
+    return $text;
+}
+
+sub _decode_utf8($octets) {
+    utf8::decode($octets);
+    return $octets;
+}
+
+# with the two dots that IDNA allows inside a label, RFC 5892 A.3 and A.7
+my $domain_text = qr/(?:[\w.\-]
+    | (?<=l)\x{B7}(?=l)
+    | (?<=[\p{Han}\p{Hiragana}\p{Katakana}])\x{30FB})+/xiu;
+
+# includes symbols, which some registries allow and others see as punctuation
+my $wide_domain_text = qr/[\w.\-[:^ascii:]]+/u;
+
+# Mail clients disagree about which address a malformed header shows, so then
+# each domain in it counts, wherever it is. In a well formed one, display names
+# and comments do not, as list rewrites put the original author there.
+sub _domains_of_from( $self, $header ) {
+    $header =~ s/^\s*from\s*:\s*//i;
+
+    foreach my $candidate ( $header, _sole_angle_address($header) // () ) {
+        my ( $has_group, @addresses ) = _parse_addresses($candidate);
+        next if $has_group || !@addresses;
+        next if grep { !$self->_is_unambiguous($_) } @addresses;
+        return ( 0, map { $_->host } @addresses );
     }
 
-    # unbalanced, so evaluate every address-like domain rather than lose one
-    return $text if $in_quote || $comment_depth;
-    return $kept;
+    my $decoded = _as_displayed( _decode_encoded_words($header) );
+    my ( undef, @addresses ) = _parse_addresses($header);
+    return ( 1,
+        ( map { $_->host // () } @addresses ),
+        map { _domains_in($_) } _as_displayed($header), $decoded );
+}
+
+sub _parse_addresses($header) {
+    my ( $has_group, @addresses );
+    foreach my $group ( pairs parse_email_groups($header) ) {
+        my ( $name, $members ) = @$group;
+        $has_group = 1 if defined $name;
+        push @addresses, @$members;
+    }
+    return ( $has_group, @addresses );
+}
+
+# The parser joins an address folded around its dots, and accepts an encoded
+# word or quoted address as the user, which a client may show as the address
+sub _is_unambiguous( $self, $address ) {
+    return 0 if !$address->is_valid;
+    my ( $user, $host ) = ( $address->user, $address->host );
+    return 0 if $user =~ /\@|=\?|["\\]/;
+    return 0 if _as_displayed($user) ne _decode_utf8_octets($user);
+
+    my $as_written = qr/(?:\Q$user\E|"\Q$user\E")\@\Q$host\E/;
+    return 0 if $address->original
+        !~ /(?:\A\s*$as_written|<\s*$as_written\s*>)\s*(?:\([^<>]*\)\s*)?\z/;
+
+    my $domain = $self->to_ascii_domain( $self->normalize_domain( $address->host ) );
+    return 0 if !$self->is_valid_domain($domain);
+    my $displayed = _as_displayed( $address->host );
+    return 0 if $displayed !~ /\A$domain_text\z/;    # a symbol can look like a space
+    return $domain eq $self->to_ascii_domain( $self->normalize_domain($displayed) );
+}
+
+# Many senders do not quote a display name that needs it: Doe, John <a@b.c>
+sub _sole_angle_address($header) {
+    my ( $name, $address ) = $header =~ /\A([^<>]*)<([^<>]*)>\s*\z/ or return;
+    $name =~ s/\([^()]*\)/ /g if $name !~ /["\\]/;    # a comment is not an address
+    $name = _decode_encoded_words($name);
+    return if $name =~ /\@/ && $name =~ /[,;:"()\\]/;    # more likely another address
+    return $address;
+}
+
+# Read as a client might that drops quotes and backslashes, or stops at them
+sub _domains_in($text) {
+    ( my $unquoted = $text ) =~ tr/"\\//d;
+    ( my $spaced   = $text ) =~ tr/"\\/ /;
+    return uniq grep {/[^.]\.+[^.]/}
+        map { ( /([A-Za-z0-9_.\-]+)/g, /($domain_text)/g, /($wide_domain_text)/g ) }
+        map { ( $_, _join_around_dots($_) ) } $unquoted, $spaced;
+}
+
+# Encode remembers every name it is asked for, so a sender must not choose freely
+my %ENCODING_FOR = (
+    ( map { ( "iso-8859-$_" => "iso-8859-$_" ) } 1 .. 11, 13 .. 16 ),
+    ( map { ( "windows-125$_" => "cp125$_", "cp125$_" => "cp125$_" ) } 0 .. 8 ),
+    ( map { ( $_ => $_ ) } qw/ utf-8 utf-7 us-ascii koi8-r koi8-u euc-jp euc-kr iso-2022-jp iso-2022-kr / ),
+    ( map { ( $_ => 'cp932' ) } qw/ shift_jis shift-jis sjis x-sjis ms_kanji csshiftjis
+        windows-31j cswindows31j cp932 / ),
+    ( map { ( $_ => 'cp936' ) } qw/ gb2312 csgb2312 gb_2312-80 csiso58gb231280 gbk x-gbk
+        gb18030 cp936 euc-cn / ),
+    ( map { ( $_ => 'cp949' ) } qw/ ks_c_5601-1987 ks_c_5601-1989 csksc56011987 ksc5601
+        ksc_5601 cseuckr windows-949 cp949 / ),
+    'utf8'        => 'utf-8',
+    'latin1'      => 'iso-8859-1',
+    ( map { ( $_ => 'big5-eten' ) } qw/ big5 csbig5 cn-big5 x-x-big5 / ),
+    ( map { ( $_ => 'euc-jp' ) } qw/ x-euc-jp cseucpkdfmtjapanese / ),
+    'big5-hkscs'  => 'big5-hkscs',
+    'csiso2022jp' => 'iso-2022-jp',
+    'csiso2022kr' => 'iso-2022-kr',
+    'hz-gb-2312'  => 'hz',
+    'tis-620'     => 'cp874',
+    'windows-874' => 'cp874',
+    'macintosh'   => 'MacRoman',
+);
+
+sub mail_charsets() {
+    return %ENCODING_FOR;
+}
+
+# RFC 2047. Encode's own decoder converts each word alone, but mail clients join
+# the octets of adjacent ones, so a character can be split between them.
+sub _decode_encoded_words($text) {
+    my ( $decoded, @parts )
+        = split /=\?([^?*\s]+)(?:\*[^?\s]*)?\?([BbQq])\?([^?]*)\?=/, $text, -1;
+    $decoded //= '';
+
+    my $octets = '';
+    while (@parts) {
+        my ( $charset, $encoding, $body, $between ) = splice @parts, 0, 4;
+        $octets .= _encoded_word_octets( $encoding, $body );
+
+        my $is_last_of_run = !@parts || $between =~ /\S/;
+        next if !$is_last_of_run && lc $charset eq lc $parts[0];
+
+        $decoded .= _decode_octets( $charset, $octets );
+        $decoded .= $between if $is_last_of_run;
+        $octets = '';
+    }
+    return $decoded;
+}
+
+sub _encoded_word_octets( $encoding, $body ) {
+    $body =~ s/[^\x21-\x7E]//g;
+    return decode_base64($body) if 'b' eq lc $encoding;
+    $body =~ tr/_/ /;
+    $body =~ s/=([0-9A-Fa-f]{2})/chr hex $1/ge;
+    return $body;
+}
+
+# An unknown charset is read as Latin-1. So is UTF-16, in which ASCII shows once
+# the NULs are dropped, whatever its byte order.
+sub _decode_octets( $charset, $octets ) {
+    my $encoding = $ENCODING_FOR{ lc $charset } // 'iso-8859-1';
+
+    # the four byte characters of GB18030, which cp936 lacks, include invisible ones
+    $octets =~ s/[\x81-\xFE][0-9][\x81-\xFE][0-9]//g if 'cp936' eq $encoding;
+    return eval { Encode::decode( $encoding, my $copy = $octets ) }
+        // Encode::decode( 'iso-8859-1', $octets );
+}
+
+# RFC 5322 4.4 obs-domain. The lookbehind keeps a long run of spaces from being
+# rescanned from each of its positions.
+sub _join_around_dots($text) {
+    return $text =~ s/(?<!\s)\s*\.\s*/./gr;
 }
 
 sub external_report( $self, $uri ) {
@@ -707,22 +963,24 @@ sub external_report( $self, $uri ) {
     if ( 'mailto' eq $uri->scheme ) {
         my $dest_email = lc $uri->path;
         my ($dest_host) = ( split /@/, $dest_email )[-1];
-        if ( $self->get_organizational_domain($dest_host) eq
-            $self->get_organizational_domain($dmarc_dom) )
+        if ($self->is_within_org(
+                $dest_host, $self->get_organizational_domain($dmarc_dom)
+            )
+            )
         {
-            print "$dest_host not external for $dmarc_dom\n" if $self->verbose;
+            $self->progress("$dest_host not external for $dmarc_dom");
             return 0;
         }
-        print "$dest_host is external for $dmarc_dom\n" if $self->verbose;
+        $self->progress("$dest_host is external for $dmarc_dom");
         return 1;
     }
 
     if ( $uri->scheme =~ /^https?$/ ) {
         if ( $uri->host eq $dmarc_dom ) {
-            print $uri->host . " not external for $dmarc_dom\n" if $self->verbose;
+            $self->progress( $uri->host . " not external for $dmarc_dom" );
             return 0;
         }
-        print $uri->host . " is external for $dmarc_dom\n" if $self->verbose;
+        $self->progress( $uri->host . " is external for $dmarc_dom" );
         return 1;
     }
 
@@ -742,6 +1000,12 @@ sub _uri_authority_host($uri) {
 }
 
 sub verify_external_reporting( $self, $uri_ref = undef ) {
+    return scalar( () = $self->_external_recipients($uri_ref) );
+}
+
+# The recipients an external destination has authorized in place of $uri_ref:
+# itself, or those its own record overrides it with
+sub _external_recipients( $self, $uri_ref ) {
     $uri_ref or croak "missing URI";
 
     #  1.  Extract the host portion of the authority component of the URI.
@@ -760,8 +1024,7 @@ sub verify_external_reporting( $self, $uri_ref = undef ) {
         $dest_host = $uri_ref->{uri}->host or croak "invalid $scheme URI";
     }
     else {
-        print "\tunsupported URI scheme '$scheme' for external verification\n"
-            if $self->verbose;
+        $self->progress("unsupported URI scheme '$scheme' for external verification");
         return;
     }
 
@@ -772,13 +1035,13 @@ sub verify_external_reporting( $self, $uri_ref = undef ) {
 
     #  4.  If the length of the constructed name exceeds DNS limits, stop.
     if ( length $dest > 253 ) {
-        print "\t$dest exceeds DNS name limits\n" if $self->verbose;
+        $self->progress("$dest exceeds DNS name limits");
         return;
     }
 
     #  5.  Query the DNS for a TXT record at the constructed name.
-    my $query = $self->get_resolver->send( $dest, 'TXT' ) or do {
-        print "\tquery for $dest failed\n" if $self->verbose;
+    my $query = $self->_dns_send( $dest, 'TXT' ) or do {
+        $self->progress("query for $dest failed");
         return;
     };
 
@@ -793,14 +1056,15 @@ sub verify_external_reporting( $self, $uri_ref = undef ) {
 
     #  7.  If the result includes no TXT resource records...stop
     if ( !@matches ) {
-        print "\tno TXT match for $dest\n" if $self->verbose;
+        $self->progress("no TXT match for $dest");
         return;
     }
 
     #  8.  If a TXT resource record remains, external reporting is authorized
     #  9.  If a "rua" or "ruf" tag is discovered, replace the
     #      corresponding value with the one found in this record.
-    my @overrides = grep { $_->{rua} } @matches;
+    my @recipients = ($uri_ref);
+    my @overrides  = grep { $_->{rua} } @matches;
     foreach my $or (@overrides) {
         my $recips_ref = $self->report->uri->parse( $or->{rua} ) or next;
 
@@ -808,14 +1072,14 @@ sub verify_external_reporting( $self, $uri_ref = undef ) {
         if ( grep { lc( _uri_authority_host( $_->{uri} ) // '' ) ne lc $dest_host }
             @$recips_ref )
         {
-            print "\toverride RUA $or->{rua} leaves $dest_host\n" if $self->verbose;
+            $self->progress("override RUA $or->{rua} leaves $dest_host");
             return;
         }
-        print "found override RUA: $or->{rua}\n" if $self->verbose;
-        $self->result->published->rua( $or->{rua} );
+        $self->progress("found override RUA: $or->{rua}");
+        @recipients = @$recips_ref if @$recips_ref;
     }
 
-    return @matches;
+    return @recipients;
 }
 
 1;
@@ -830,7 +1094,7 @@ Mail::DMARC::PurePerl - Pure Perl implementation of DMARC
 
 =head1 VERSION
 
-version 2.20261229
+version 2.20261230
 
 =head1 METHODS
 

@@ -142,6 +142,8 @@ const rowsFor = async (report) => {
   const detail = el('div', { class: 'detail-grid' },
     el('div', {}, [
       el('h4', { text: 'Report rows' }),
+      data.truncated ? el('p', { class: 'note',
+        text: `Only the first ${num(rows.length)} rows are shown.` }) : null,
       el('table', {}, [
         el('thead', {}, el('tr', {}, columns.map((column) =>
           el('th', { class: column.align === 'num' ? 'num' : '',

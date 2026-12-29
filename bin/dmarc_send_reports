@@ -21,7 +21,12 @@ dmarc_send_reports: send aggregate reports
 
 Sends each stored aggregate report to the addresses in the C<rua> tag of the
 policy it was collected under, then removes it from the store. A report that
-cannot be delivered is removed too, so a failing recipient does not accumulate.
+every recipient refuses is removed too. If none accepts it but one fails
+temporarily, such as by timing out or refusing the login, the report is kept
+for later runs, and removed after 5 of them.
+
+C<--timeout> limits the time spent on each recipient, by default 120 seconds.
+A report's recipients together get twice that.
 
 Reports are delivered only to C<mailto:> rua URIs, the one scheme RFC 9989
 requires. Others, such as C<https:>, are skipped and logged.
@@ -78,8 +83,7 @@ Where a smart host offers more than one route, the first that delivers is the
 only one tried for the rest of the run, so a relay with broken TLS costs one
 failed handshake per run rather than one per report. MX routes are worked out
 per recipient domain and are not remembered. A rejection on one route does not stand for the
-others, since the ports are different services, so the ladder continues; a
-report is retired once every route has been tried.
+others, since the ports are different services, so the ladder continues.
 
 =head1 AUTHORS
 

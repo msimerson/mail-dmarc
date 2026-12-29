@@ -5,7 +5,7 @@ use feature 'signatures';
 use feature 'try';
 no warnings 'experimental::try';    ## no critic (ProhibitNoWarnings)
 
-our $VERSION = '2.20261229';
+our $VERSION = '2.20261230';
 
 use Carp;
 use Email::MIME;
@@ -17,13 +17,14 @@ use POSIX;
 use parent 'Mail::DMARC::Base';
 
 sub get_domain_mx( $self, $domain ) {
-    print "getting MX for $domain\n" if $self->verbose;
+    $self->progress("getting MX for $domain");
     my $query;
     try {
         $query = $self->get_resolver->send( $domain, 'MX' );
     }
     catch ($e) {
-        carp "MX lookup for $domain failed: $e";
+        die $e if $e eq "timeout\n";    ## no critic (Carp)
+        $self->carp_line("MX lookup for $domain failed: $e");
     }
     return [] if !$query;
 
@@ -31,11 +32,14 @@ sub get_domain_mx( $self, $domain ) {
     for my $rr ( $query->answer ) {
         next if $rr->type ne 'MX';
         push @mx, { pref => $rr->preference, addr => $rr->exchange };
-        print $rr->exchange . "\n" if $self->verbose;
+        $self->progress( $rr->exchange );
     }
-    print "found " . scalar @mx . " MX exchanges\n" if $self->verbose;
+    $self->progress( "found " . scalar(@mx) . " MX exchanges" );
     return \@mx;
 }
+
+# each may cost a connect timeout
+my $MAX_MX = 10;
 
 sub get_smtp_hosts( $self, $email = undef ) {
     $email or croak "missing email!";
@@ -44,8 +48,9 @@ sub get_smtp_hosts( $self, $email = undef ) {
     my @mx = map { $_->{addr} }
         sort { $a->{pref} <=> $b->{pref} } @{ $self->get_domain_mx($domain) };
 
+    splice @mx, $MAX_MX if @mx > $MAX_MX;
     push @mx, $domain;
-    print "\tfound " . scalar @mx . " MX for $email\n" if $self->verbose;
+    $self->progress( "found " . scalar(@mx) . " MX for $email" );
     return @mx;
 }
 
@@ -220,7 +225,7 @@ Mail::DMARC::Report::Send::SMTP - utility methods for sending reports via SMTP
 
 =head1 VERSION
 
-version 2.20261229
+version 2.20261230
 
 =head2 SUBJECT FIELD
 

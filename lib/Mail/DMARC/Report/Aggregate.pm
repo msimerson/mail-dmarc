@@ -3,11 +3,10 @@ use strict;
 use warnings;
 use feature 'signatures';
 
-our $VERSION = '2.20261229';
+our $VERSION = '2.20261230';
 
 use Carp;
 use Data::Dumper;
-use XML::LibXML;
 
 use parent 'Mail::DMARC::Base';
 use Mail::DMARC::Report::Aggregate::Metadata;
@@ -43,7 +42,8 @@ sub record( $self, $record = undef, @extra ) {    ## no critic (Ambiguous)
 }
 
 sub dump_report($self) {
-    carp Dumper( $self->{metadata}, $self->{policy_published}, $self->{record} );
+    local $Data::Dumper::Useqq = 1;
+    $self->warn_line( split /\n/, Dumper( $self->{metadata}, $self->{policy_published}, $self->{record} ) );
     return;
 }
 
@@ -70,12 +70,10 @@ sub get_record_as_xml($self) {
         my $ip    = $rec->{row}{source_ip} or croak "no source IP!?";
         my $count = $rec->{row}{count}     or croak "no count!?";
         $rec->{row}{policy_evaluated}{disposition} or croak "no disposition?";
-        $ip    = XML::LibXML::Text->new($ip)->toString();
-        $count = XML::LibXML::Text->new($count)->toString();
         $rec_xml
             .= "\t\t<row>\n"
-            . "\t\t\t<source_ip>$ip</source_ip>\n"
-            . "\t\t\t<count>$count</count>\n"
+            . "\t\t\t" . $self->xml_element( source_ip => $ip )
+            . "\t\t\t" . $self->xml_element( count => $count )
             . $self->get_policy_evaluated_as_xml($rec)
             . "\t\t</row>\n"
             . $self->get_identifiers_as_xml($rec)
@@ -98,8 +96,7 @@ sub get_identifiers_as_xml( $self, $rec ) {
             next if !$rec->{identifiers}{$f};
         }
 
-        my $val = XML::LibXML::Text->new( $rec->{identifiers}{$f} )->toString();
-        $id .= "\t\t\t<$f>$val</$f>\n";
+        $id .= "\t\t\t" . $self->xml_element( $f => $rec->{identifiers}{$f} );
     }
     $id .= "\t\t</identifiers>\n";
     return $id;
@@ -115,8 +112,7 @@ sub get_auth_results_as_xml( $self, $rec ) {
             next if !defined $dkim_sig->{$g} && $g ne 'selector';
             my $val = $dkim_sig->{$g} // '';
             $val = lc $val if $g eq 'result';
-            $val = XML::LibXML::Text->new($val)->toString();
-            $ar .= "\t\t\t\t<$g>$val</$g>\n";
+            $ar .= "\t\t\t\t" . $self->xml_element( $g => $val );
         }
         $ar .= "\t\t\t</dkim>\n";
     }
@@ -128,8 +124,7 @@ sub get_auth_results_as_xml( $self, $rec ) {
         foreach my $g (qw/ domain scope result /) {
             next if !defined $spf->{$g};
             my $val = $g eq 'domain' ? $spf->{$g} : lc $spf->{$g};
-            $val = XML::LibXML::Text->new($val)->toString();
-            $ar .= "\t\t\t\t<$g>$val</$g>\n";
+            $ar .= "\t\t\t\t" . $self->xml_element( $g => $val );
         }
         $ar .= "\t\t\t</spf>\n";
     }
@@ -140,7 +135,7 @@ sub get_auth_results_as_xml( $self, $rec ) {
 
 sub get_policy_published_as_xml($self) {
     my $pp  = $self->policy_published or return '';
-    my $xml = "\t<policy_published>\n\t\t<domain>$pp->{domain}</domain>\n";
+    my $xml = "\t<policy_published>\n\t\t" . $self->xml_element( domain => $pp->{domain} );
     foreach my $f (qw/ adkim aspf p sp np testing fo discovery_method /) {
         my $v = $f eq 'testing' ? $pp->{t} : $pp->{$f};
 
@@ -154,8 +149,7 @@ sub get_policy_published_as_xml($self) {
         next if !defined $v;
 
         # the schema enumerations are lowercase; older stores kept DNS case
-        $v = XML::LibXML::Text->new( lc $v )->toString();
-        $xml .= "\t\t<$f>$v</$f>\n";
+        $xml .= "\t\t" . $self->xml_element( $f => lc $v );
     }
     $xml .= "\t</policy_published>";
     return $xml;
@@ -169,9 +163,7 @@ sub get_policy_evaluated_as_xml( $self, $rec ) {
     my $pe = "\t\t\t<policy_evaluated>\n";
 
     foreach my $f (qw/ disposition dkim spf /) {
-        my $val = XML::LibXML::Text->new( $rec->{row}{policy_evaluated}{$f} )
-            ->toString();
-        $pe .= "\t\t\t\t<$f>$val</$f>\n";
+        $pe .= "\t\t\t\t" . $self->xml_element( $f => $rec->{row}{policy_evaluated}{$f} );
     }
 
     my $reasons = $rec->{row}{policy_evaluated}{reason};
@@ -179,13 +171,11 @@ sub get_policy_evaluated_as_xml( $self, $rec ) {
         foreach my $reason (@$reasons) {
             my ( $type, $comment ) = Mail::DMARC::Result::Reason::as_known_type(
                 @$reason{qw/ type comment /}, \%override_type );
-            my $typeval = XML::LibXML::Text->new($type)->toString();
             $pe .= "\t\t\t\t<reason>\n";
-            $pe .= "\t\t\t\t\t<type>$typeval</type>\n";
+            $pe .= "\t\t\t\t\t" . $self->xml_element( type => $type );
 
             if ( defined $comment && $comment =~ /\S/ ) {
-                my $commentval = XML::LibXML::Text->new($comment)->toString();
-                $pe .= "\t\t\t\t\t<comment>$commentval</comment>\n";
+                $pe .= "\t\t\t\t\t" . $self->xml_element( comment => $comment );
             }
             $pe .= "\t\t\t\t</reason>\n";
         }
@@ -206,7 +196,7 @@ Mail::DMARC::Report::Aggregate - aggregate report object
 
 =head1 VERSION
 
-version 2.20261229
+version 2.20261230
 
 =head1 DESCRIPTION
 

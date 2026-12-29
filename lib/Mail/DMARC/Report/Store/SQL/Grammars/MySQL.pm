@@ -1,5 +1,5 @@
 package Mail::DMARC::Report::Store::SQL::Grammars::MySQL;
-our $VERSION = '2.20261229';
+our $VERSION = '2.20261230';
 use strict;
 use warnings;
 use feature 'signatures';
@@ -11,6 +11,17 @@ sub language {
 
 sub dsn {
     return 'mysql';
+}
+
+sub select_columns {
+    return <<'EO_WIDTHS'
+SELECT column_name AS name, character_maximum_length AS width,
+    character_set_name AS charset,
+    column_type AS type
+FROM information_schema.columns
+WHERE table_schema = DATABASE() AND table_name = ?
+EO_WIDTHS
+        ;
 }
 
 sub select_index_names {
@@ -29,7 +40,7 @@ Mail::DMARC::Report::Store::SQL::Grammars::MySQL - Grammar for working with mysq
 
 =head1 VERSION
 
-version 2.20261229
+version 2.20261230
 
 =head1 SYPNOSIS
 
