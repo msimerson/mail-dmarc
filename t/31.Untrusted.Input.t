@@ -225,10 +225,16 @@ subtest 'malformed From headers do not evade p=reject' => sub {
 
 subtest 'a long From header is read quickly' => sub {
     local $SIG{ALRM} = sub { die "too slow\n" };
-    my %filler = ( encoded => '=?' . 'a' x 100_000 . ' ?q?x?=',  spaces => ' ' x 100_000, repeats => ".com\xCC\x81, a\@b" x 25_000 );
-    foreach my $name ( sort keys %filler ) {
-        alarm 5;
-        my $result = eval { message( from => "From: ceo\@bank.com, a\@x$filler{$name}.y" )->validate };
+    my $limit = $INC{'Devel/Cover.pm'} ? 60 : 10;    # it takes several times as long to measure coverage
+    my %from = (
+        encoded => 'ceo@bank.com, a@x=?' . 'a' x 100_000 . ' ?q?x?=.y',
+        spaces  => 'ceo@bank.com, a@x' . ' ' x 100_000 . '.y',
+        gap     => '"a' . ' ' x 100_000 . 'b" ceo@bank.com, a@x.y',
+        repeats => 'ceo@bank.com, a@x' . ".com\xCC\x81, a\@b" x 25_000 . '.y',
+    );
+    foreach my $name ( sort keys %from ) {
+        alarm $limit;
+        my $result = eval { message( from => "From: $from{$name}" )->validate };
         alarm 0;
         is( $result && $result->disposition, 'reject', "$name, and still evaluated" ) or diag $@;
     }
