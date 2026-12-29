@@ -34,7 +34,6 @@ EO_INI
     $ENV{MAIL_DMARC_CONFIG_FILE} = "$dir/mail-dmarc.ini";
 }
 
-use Mail::DMARC::HTTP;
 use Mail::DMARC::PurePerl;
 use Mail::DMARC::Report::Aggregate::Record;
 use Mail::DMARC::Report::Receive;
@@ -389,6 +388,7 @@ subtest 'the DNS limits are shared by all From domains' => sub {
 };
 
 subtest 'untrusted keys are not method names' => sub {
+    plan( skip_all => 'JSON or Net::Server::HTTP not available' ) if !eval { require Mail::DMARC::HTTP; 1 };
     my @called;
     no warnings 'redefine';
     local *Mail::DMARC::Base::slurp         = sub { push @called, 'slurp';         return '' };
@@ -475,6 +475,7 @@ subtest 'only one method inserts, so no value avoids its checks' => sub {
 };
 
 subtest 'a request path cannot forge log entries' => sub {
+    plan( skip_all => 'JSON or Net::Server::HTTP not available' ) if !eval { require Mail::DMARC::HTTP; 1 };
     my $warning = '';
     local $SIG{__WARN__} = sub { $warning .= shift };
     open my $fh, '>', \my $out or die $!;

@@ -76,7 +76,6 @@ EO_INI
     }
 }
 
-use Mail::DMARC::HTTP;
 use Mail::DMARC::PurePerl;
 use Mail::DMARC::Report::Aggregate;
 use Mail::DMARC::Report::Receive;
@@ -281,6 +280,7 @@ subtest 'report XML is always well formed' => sub {
 };
 
 subtest 'IMAP' => sub {
+    plan( skip_all => 'IO::Socket::SSL not available' ) if !eval { require IO::Socket::SSL; 1 };
     my $recv = Mail::DMARC::Report::Receive->new;
     my $quiet = sub {
         my ($code) = @_;
@@ -380,6 +380,7 @@ EO_MAIL
 };
 
 subtest 'the report list is bounded' => sub {
+    plan( skip_all => 'JSON or Net::Server::HTTP not available' ) if !eval { require Mail::DMARC::HTTP; 1 };
     my %got;
     no warnings 'redefine';
     local *Mail::DMARC::Report::Store::SQL::get_report = sub { my $self = shift; %got = @_; return {} };
