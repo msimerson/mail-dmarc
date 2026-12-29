@@ -203,7 +203,12 @@ EO_INI
 }
 
 subtest 'an https rua is skipped, its mailto sibling still delivered' => sub {
-    queue_one_report('httpsrua.dmarctest.net');
+    {
+        # releases before the mailto-only filter stored https ruas
+        no warnings 'redefine';
+        local *Mail::DMARC::PurePerl::save_aggregate = \&Mail::DMARC::save_aggregate;
+        queue_one_report('httpsrua.dmarctest.net');
+    }
 
     my $transport = Email::Sender::Transport::Test->new;
     my $sender    = Mail::DMARC::Report::Sender->new;

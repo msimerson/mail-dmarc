@@ -120,7 +120,8 @@ A formal definition is provided in Section 6.3.
 
 URI is imported from RFC 3986: https://www.ietf.org/rfc/rfc3986.txt
 
-Only mailto, http, and https URIs are currently supported, examples:
+mailto, http, and https URIs are parsed, but reports are only sent to
+mailto URIs. Examples:
 
     https://www.ietf.org/rfc/rfc3986.txt
     mailto:John.Doe@example.com

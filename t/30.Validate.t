@@ -267,4 +267,26 @@ subtest 'External Reporting Verification' => sub {
     is($res, undef, 'save_aggregate returns undef if NOT verified');
 };
 
+subtest 'Only mailto report URIs are saved' => sub {
+    no warnings 'redefine';
+    local *Mail::DMARC::save_aggregate = sub { return 1 };    # no store needed
+
+    my %saved = (
+        'https://example.com/r'                             => undef,
+        'https://example.com/r,mailto:dmarc@example.com!5k' => 'mailto:dmarc@example.com!5120',
+    );
+    foreach my $rua ( sort keys %saved ) {
+        $dmarc->init;
+        $dmarc->header_from('example.com');
+        use_zone(
+            'example.com.        600 MX  10 mail.example.com.',
+            qq{_dmarc.example.com. 600 TXT "v=DMARC1; p=none; rua=$rua"},
+        );
+        my $result = $dmarc->validate;
+        is( $dmarc->save_aggregate, $saved{$rua} && 1, "save_aggregate, $rua" );
+        is( $result->published->rua, $saved{$rua}, 'and the published rua is mailto only' )
+            if $saved{$rua};
+    }
+};
+
 done_testing();
