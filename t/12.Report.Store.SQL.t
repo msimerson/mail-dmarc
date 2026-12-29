@@ -1449,10 +1449,7 @@ sub test_reconnect_after_lost_transaction {
     my ($provider) = @_;
     return if $provider ne 'MySQL';
 
-    my $kill = sub {
-        my $id = $sql->dbix->dbh->{mysql_thread_id};
-        $sql->dbix->dbh->clone->do("KILL $id");
-    };
+    my $kill = sub { lose_connection($provider) };
     dies_ok { $sql->in_transaction( sub { $kill->(); $sql->query('SELECT id FROM report') } ) }
         'a connection lost in a transaction fails it';
     lives_ok { $sql->in_transaction( sub { $sql->query('SELECT id FROM report') } ) }
@@ -1641,13 +1638,21 @@ sub test_reports_without_id {
     $sql->delete_report($_) foreach @rids;
 }
 
+# DBD::mysql 4 reopens a handle that was closed by disconnect
+sub lose_connection {
+    my ($provider) = @_;
+    my $dbh = $sql->dbix->dbh;
+    return $dbh->disconnect if $provider ne 'MySQL';
+    return $dbh->clone->do("KILL $dbh->{mysql_thread_id}");
+}
+
 sub test_reconnect {
     my ($provider) = @_;
-    $sql->dbix->dbh->disconnect;
+    lose_connection($provider);
     dies_ok { $sql->query('SELECT id FROM report') } "a lost connection fails one query ($provider)";
     lives_ok { $sql->query('SELECT id FROM report') } "and is replaced for the next ($provider)";
 
-    $sql->dbix->dbh->disconnect;
+    lose_connection($provider);
     $sql->{_used_at} = 0;
     lives_ok { $sql->query('SELECT id FROM report') } "an idle connection is checked before use ($provider)";
 }
