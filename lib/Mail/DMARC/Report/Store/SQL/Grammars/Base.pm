@@ -21,8 +21,9 @@ sub ip_column( $self, $column ) {
     return $column;
 }
 
-sub rowid_column {
-    return 'id';
+# MySQL databases created before 2019-10 have no id in the child tables
+sub insertion_order( $self, $alias, $columns ) {
+    return ( grep { $_ eq 'id' } @$columns ) ? "ORDER BY $alias.id ASC" : '';
 }
 
 sub and_arg( $self, $column, $operator = undef ) {
@@ -113,8 +114,8 @@ EO_TODO_QUERY
         ;
 }
 
-sub select_row_spf($self) {
-    my $id = $self->rowid_column;
+sub select_row_spf( $self, $columns ) {
+    my $order = $self->insertion_order( 's', $columns );
     return <<"EO_SPF_ROW"
 SELECT d.domain AS domain,
        s.result AS result,
@@ -122,13 +123,13 @@ SELECT d.domain AS domain,
 FROM report_record_spf s
 LEFT JOIN domain d ON s.domain_id=d.id
 WHERE s.report_record_id=?
-ORDER BY s.$id ASC
+$order
 EO_SPF_ROW
         ;
 }
 
-sub select_row_dkim($self) {
-    my $id = $self->rowid_column;
+sub select_row_dkim( $self, $columns ) {
+    my $order = $self->insertion_order( 'k', $columns );
     return <<"EO_DKIM_ROW"
 SELECT d.domain       AS domain,
        k.selector     AS selector,
@@ -137,7 +138,7 @@ SELECT d.domain       AS domain,
 FROM report_record_dkim k
 LEFT JOIN domain d ON k.domain_id=d.id
 WHERE k.report_record_id=?
-ORDER BY k.$id ASC
+$order
 EO_DKIM_ROW
         ;
 }

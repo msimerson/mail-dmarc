@@ -1,3 +1,7 @@
+### Unreleased
+
+- fix(store): read MySQL databases created before 2019-10
+
 ### 2.20261230
 
 #### Security
