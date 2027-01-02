@@ -26,8 +26,8 @@ sub ip_column( $self, $column ) {
 }
 
 # report_record_spf and report_record_dkim have no id column in SQLite
-sub rowid_column {
-    return 'rowid';
+sub insertion_order( $self, $alias, $columns ) {
+    return "ORDER BY $alias.rowid ASC";
 }
 
 sub select_text_source_ip {

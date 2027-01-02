@@ -1054,11 +1054,13 @@ sub _last_insert_id( $self, $query ) {
 }
 
 sub get_row_spf( $self, $rowid ) {
-    return $self->query( $self->grammar->select_row_spf, [$rowid] );
+    my @columns = $self->table_columns('report_record_spf');
+    return $self->query( $self->grammar->select_row_spf( \@columns ), [$rowid] );
 }
 
 sub get_row_dkim( $self, $rowid ) {
-    return $self->query( $self->grammar->select_row_dkim, [$rowid] );
+    my @columns = $self->table_columns('report_record_dkim');
+    return $self->query( $self->grammar->select_row_dkim( \@columns ), [$rowid] );
 }
 
 sub get_row_reason( $self, $rowid ) {

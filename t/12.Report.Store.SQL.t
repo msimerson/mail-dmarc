@@ -145,6 +145,7 @@ while ( my $file = readdir( $dir ) ) {
     test_is_available($provider);
     test_older_charsets($provider);
     test_older_columns($provider);
+    test_child_tables_without_id($provider);
     test_octets_of_config($provider);
     test_octets_of_domains($provider);
     test_any_value_is_storable($provider);
@@ -1543,6 +1544,31 @@ sub test_older_columns {
     lives_ok { $rid = $sql->save_aggregate($agg) } "a database without fk_disposition_reason is usable ($provider)";
     $sql->delete_report($rid) if $rid;
     delete $sql->{_reason_types};
+}
+
+sub test_child_tables_without_id {
+    my ($provider) = @_;
+
+    foreach my $name (qw/ MySQL PostgreSQL /) {
+        my $grammar = "Mail::DMARC::Report::Store::SQL::Grammars::$name"->new;
+        foreach my $method (qw/ select_row_spf select_row_dkim /) {
+            like( $grammar->$method( [qw/ id result /] ), qr/ORDER BY \w\.id/, "$name $method, ordered by id" );
+            unlike( $grammar->$method( ['result'] ), qr/ORDER BY/, "$name $method, no id to order by" );
+        }
+    }
+    return if $provider ne 'MySQL';
+
+    my @tables = qw/ report_record_spf report_record_dkim /;
+    my $dbh    = $sql->db_connect->dbh;
+    $dbh->do("ALTER TABLE $_ DROP COLUMN id") for @tables;
+    delete $sql->{_columns};
+    lives_ok {
+        is( scalar @{ $sql->get_row_spf($rr_id) },  scalar @$spf,  'get_row_spf without an id column' );
+        is( scalar @{ $sql->get_row_dkim($rr_id) }, scalar @$dkim, 'get_row_dkim without an id column' );
+    }
+    'tables without an id are readable';
+    $dbh->do("ALTER TABLE $_ ADD COLUMN id int unsigned NOT NULL AUTO_INCREMENT PRIMARY KEY FIRST") for @tables;
+    delete $sql->{_columns};
 }
 
 sub test_octets_of_config {
